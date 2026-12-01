@@ -27,6 +27,8 @@ def _app(monkeypatch, diario) -> App:
     a.bench_history = []
     a._hotkeys = None
     a._overlay = None
+    a._overlay_vigia = None
+    a._linux_display_shortcut = None
     monkeypatch.setattr(appmod, "_save_bench_history", lambda h: None)
     return a
 

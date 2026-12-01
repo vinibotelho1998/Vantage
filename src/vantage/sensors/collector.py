@@ -17,6 +17,7 @@ from .. import log
 if os.name == "nt":
     from ..platform import gpumem
 from ..core.series import Ema
+from .gpu import LinuxProcessVram
 
 _log = log.get("collector")
 
@@ -67,8 +68,8 @@ class Collector:
         self._gpu_identity = None
         self._gpu_wmi: dict[str, dict] = {}
         self._game_ram = _GameMemory()
-        self._game_vram = gpumem.ProcessVram() if os.name == "nt" else None
-        """VRAM do mesmo processo; ver platform/gpumem.py."""
+        self._game_vram = gpumem.ProcessVram() if os.name == "nt" else LinuxProcessVram()
+        """VRAM do processo identificado pelo coletor de quadros."""
         self._static = _static_info()
 
     def start(self) -> None:
@@ -215,11 +216,14 @@ class Collector:
         }
         # Sem jogo, as chaves nao existem: o card some inteiro em vez de mostrar
         # um zero que se parece com "o jogo nao usa RAM".
+        if lhm.get("linux_pressure"):
+            data["linux_pressure"] = lhm["linux_pressure"]
         data.update(self._game_ram.read() or {})
         # So' publica com o jogo identificado: sem pid, o numero seria de
         # ninguem, e a linha do overlay apareceria zerada sem explicacao.
         if data.get("game_pid") and self._game_vram is not None:
-            vram_jogo = self._game_vram.read_mb()
+            vram_jogo = (self._game_vram.read_mb() if os.name == "nt"
+                         else self._game_vram.read_mb(lhm.get("gpu_pci_addr")))
             if vram_jogo is not None:
                 data["game_vram"] = vram_jogo
         return data
@@ -250,6 +254,7 @@ class Collector:
                 "temp_vram": lhm.get("gpu_temp_vram"),
                 "fan_rpm": lhm.get("gpu_fan_rpm"),
                 "fan_pct": lhm.get("gpu_fan_pct"),
+                "fan_pct_source": lhm.get("gpu_fan_pct_source"),
                 "freq": lhm.get("gpu_freq"),
                 "mem_freq": lhm.get("gpu_mem_freq"),
                 "mem_ctrl": lhm.get("gpu_mem_ctrl"),
@@ -259,6 +264,8 @@ class Collector:
                 "volts": lhm.get("gpu_volts"),
                 "vram_used": lhm.get("gpu_vram_used"),
                 "vram_total": lhm.get("gpu_vram_total"),
+                "gtt_used": lhm.get("gpu_gtt_used"),
+                "gtt_total": lhm.get("gpu_gtt_total"),
             }
         if nvml:
             for key, value in nvml.items():
@@ -270,8 +277,8 @@ class Collector:
         nomes_lhm = [_nome_gpu(n) for n in (lhm.get("gpu_list") or [])]
         ambiguo = lhm.get("gpu_ok") and nomes_lhm.count(nome) > 1
         nvml_id = identity.get("uuid") or identity.get("pci_bus_id") or nome
-        chave = ("lhm", lhm.get("_gpu_type"), nome, nvml_id if usar_nvml else None) if lhm.get("gpu_ok") else (
-            "nvml", nvml_id)
+        chave = ("lhm", lhm.get("_gpu_type"), lhm.get("gpu_pci_addr") or nome,
+                 nvml_id if usar_nvml else None) if lhm.get("gpu_ok") else ("nvml", nvml_id)
         if chave != self._gpu_identity or ambiguo:
             self._gpu_watts_ema.reset()
             reiniciar = getattr(self._gpu, "reset_estimate", None)
@@ -371,6 +378,12 @@ class Collector:
                     sensor = matches[0]
                     entry.update(temp=sensor.get("temp"), life=sensor.get("life"),
                                  model=sensor.get("name"))
+            elif os.name != "nt":
+                name = part["device"].rsplit("/", 1)[-1]
+                nvme = re.fullmatch(r"(nvme\d+)n\d+(?:p\d+)?", name)
+                sensor = (lhm.get("linux_nvme") or {}).get(nvme[1]) if nvme else None
+                if sensor:
+                    entry.update(temp=sensor.get("temp"), model=sensor.get("name"))
             out.append(entry)
         return out
 
@@ -487,7 +500,10 @@ def _partitions() -> list[dict]:
     for p in psutil.disk_partitions(all=False):
         if p.fstype.lower() in _IGNORED_FS:
             continue
-        out.append({"mount": p.mountpoint, "device": p.device, "fstype": p.fstype})
+        entry = {"mount": p.mountpoint, "device": p.device, "fstype": p.fstype}
+        if os.name != "nt":
+            entry["opts"] = p.opts
+        out.append(entry)
     return out
 
 
@@ -558,7 +574,7 @@ def _static_info() -> dict:
     }
     try:
         freq = psutil.cpu_freq()
-        if freq:
+        if freq and (freq.max or os.name == "nt"):
             info["cpu_base_mhz"] = int(freq.max or freq.current or 0)
     except Exception:
         pass

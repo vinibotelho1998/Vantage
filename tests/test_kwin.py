@@ -24,7 +24,28 @@ def test_script_casa_pelo_titulo_e_define_a_geometria():
     assert json.dumps('Vantage "Overlay"') in texto            # aspas escapadas, nao quebram o JS
     assert "w.keepAbove = true" in texto
     assert "x: 12, y: 34, width: 400, height: 180" in texto
-    assert "workspace.windowAdded.connect(ajustar)" in texto
+    assert "workspace.windowAdded.connect(" in texto
+
+
+def test_script_leva_o_canto_e_usa_a_tela_da_janela_ativa():
+    texto = kwin.gerar_script("Vantage Overlay", 12, 34, 400, 180, "bottom-right", 0.02)
+    assert 'var canto = "bottom-right";' in texto
+    assert "var fator = 0.02;" in texto
+    assert "var padrao = { x: 12, y: 34, width: 400, height: 180 };" in texto
+    assert "workspace.activeWindow" in texto and "j.output.geometry" in texto
+    assert "workspace.windowActivated.connect(reposicionar)" in texto
+    assert "@" not in texto                                           # nenhum marcador ficou sem troca
+
+
+def test_mudar_so_o_canto_recarrega_o_script(tmp_path):
+    bus = _Barramento()
+    fixador = kwin.Fixador(chamar=bus, pasta=tmp_path)
+    assert fixador.aplicar(10, 20, 300, 100, "top-left", 0.012)
+    n = len(bus.chamadas)
+    assert fixador.aplicar(10, 20, 300, 100, "top-left", 0.012)
+    assert len(bus.chamadas) == n
+    assert fixador.aplicar(10, 20, 300, 100, "top-right", 0.012)
+    assert len(bus.chamadas) > n
 
 
 def test_carrega_roda_e_so_recarrega_quando_a_geometria_muda(tmp_path):
@@ -81,6 +102,7 @@ def test_script_real_do_kwin_e_aceito_sem_mexer_em_janela_nenhuma(tmp_path, monk
     ident = kwin._chamar_dbus("/Scripting", "org.kde.kwin.Scripting", "loadScript", str(arquivo), "vantage-teste")
     try:
         assert isinstance(ident, int) and ident >= 0
+        assert kwin._chamar_dbus(f"/Scripting/Script{ident}", "org.kde.kwin.Script", "run") is True
     finally:
         kwin._chamar_dbus("/Scripting", "org.kde.kwin.Scripting", "unloadScript", "vantage-teste")
     del fixador

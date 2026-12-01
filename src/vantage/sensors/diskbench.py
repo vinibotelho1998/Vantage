@@ -5,7 +5,8 @@ Como o numero sai honesto
 Medir disco em Windows sem desligar o cache mede o cache: um arquivo recem
 escrito continua inteiro na RAM e a "leitura" volta a 20 GB/s, que nao existe.
 Por isso o arquivo e' aberto com FILE_FLAG_NO_BUFFERING e FILE_FLAG_WRITE_THROUGH:
-o I/O vai direto ao dispositivo, sem passar pelo cache do sistema. Esses flags
+o I/O vai direto ao dispositivo, sem passar pelo cache do sistema. No Linux,
+a combinação é O_DIRECT e O_DSYNC em um arquivo comum da partição. Esses flags
 exigem que buffer, deslocamento e tamanho de cada operacao sejam multiplos do
 setor fisico, e e' isso que o resto do modulo faz com tanto cuidado de alinhamento.
 
@@ -23,7 +24,8 @@ no lugar errado destroi dado de verdade. As regras aqui sao:
 * o arquivo e' aberto com CREATE_NEW: se por absurdo o caminho ja' existisse, a
   abertura falharia em vez de sobrescrever;
 * o arquivo nasce com FILE_FLAG_DELETE_ON_CLOSE, ou seja, quem apaga e' o proprio
-  Windows quando o handle fecha, inclusive se o processo morrer no meio;
+  Windows quando o handle fecha. No Linux, o arquivo é desvinculado após
+  abrir o descritor e o kernel libera os blocos quando ele fecha.
 * `finally` e `atexit` ainda tentam remover arquivo e pasta, e uma varredura no
   inicio limpa sobra de execucao anterior que tenha escapado de tudo isso.
 
@@ -44,6 +46,7 @@ from __future__ import annotations
 
 import atexit
 import ctypes
+import errno
 import os
 import random
 import shutil
@@ -308,9 +311,15 @@ class _BufferAlinhado:
     def ponteiro(self):
         return ctypes.c_void_p(self.endereco)
 
+    @property
+    def memoria(self) -> memoryview:
+        return memoryview((ctypes.c_char * self.tamanho).from_address(self.endereco))
+
 
 def setor_do_volume(raiz: str) -> int:
     """Bytes por setor do volume; 4096 e' o palpite seguro se a API nao responder."""
+    if os.name != "nt":
+        return 4096
     setores = wintypes.DWORD()
     bytes_setor = wintypes.DWORD()
     livres = wintypes.DWORD()
@@ -330,6 +339,15 @@ def _pasta_base(mount: str) -> Path:
     que se pode garantir que existe e e' gravavel.
     """
     temp = Path(tempfile.gettempdir())
+    if os.name != "nt":
+        origem = Path(mount).resolve(strict=True)
+        dispositivo = origem.stat().st_dev
+        for pasta in (temp, Path.home(), origem):
+            pasta = pasta.resolve()
+            if (pasta.is_dir() and pasta.is_relative_to(origem)
+                    and pasta.stat().st_dev == dispositivo and os.access(pasta, os.W_OK | os.X_OK)):
+                return pasta
+        return origem
     try:
         if temp.drive.upper() == Path(mount).drive.upper() and temp.is_dir():
             return temp
@@ -355,7 +373,13 @@ def limpar_sobras(mount: str) -> int:
         try:
             if not pasta.is_dir() or (agora - pasta.stat().st_mtime) < IDADE_SOBRA_S:
                 continue
-            shutil.rmtree(pasta, ignore_errors=True)
+            if os.name != "nt":
+                if pasta.is_symlink() or pasta.stat().st_uid != os.getuid():
+                    continue
+                # O arquivo Linux já é anônimo durante o teste.
+                pasta.rmdir()
+            else:
+                shutil.rmtree(pasta, ignore_errors=True)
             removidas += 1
         except OSError:
             continue
@@ -442,16 +466,28 @@ class DiskBench:
             return
         if t.is_alive():
             t.join(timeout=esperar)
-        if t.is_alive():
+        if t.is_alive() and os.name == "nt":
             _log.warning("thread do benchmark nao parou; fechando o arquivo a força")
             self._fechar_handle()
 
     def _validar(self, mount: str, tamanho: int) -> tuple[bool, str]:
         if not mount:
             return False, "Nenhuma unidade escolhida."
-        ok, erro = tipo_aceito(int(_kernel32.GetDriveTypeW(mount)))
-        if not ok:
-            return False, erro
+        if os.name == "nt":
+            ok, erro = tipo_aceito(int(_kernel32.GetDriveTypeW(mount)))
+            if not ok:
+                return False, erro
+        else:
+            try:
+                particao = next((part for part in psutil.disk_partitions()
+                                 if part.mountpoint == mount and part.device.startswith("/dev/")), None)
+                if particao is None or "ro" in particao.opts.split(","):
+                    return False, "Escolha uma partição local montada para escrita."
+                pasta = _pasta_base(mount)
+                if not os.access(pasta, os.W_OK | os.X_OK):
+                    return False, "Sem permissão para gravar um arquivo de teste nessa partição."
+            except (OSError, ValueError):
+                return False, "Não foi possível acessar a partição escolhida."
         try:
             uso = psutil.disk_usage(mount)
         except OSError:
@@ -521,6 +557,8 @@ class DiskBench:
         CREATE_NEW garante que nunca se escreve por cima de arquivo existente;
         DELETE_ON_CLOSE faz o Windows apagar o arquivo mesmo se o processo cair.
         """
+        if os.name != "nt":
+            return self._abrir_linux(caminho)
         base = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE
         sem_cache = base | FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH
         for flags, evitado in ((sem_cache, True), (base, False)):
@@ -533,10 +571,36 @@ class DiskBench:
             _log.debug("CreateFileW falhou (flags=%#x): %s", flags, erro)
         raise BenchError("Não foi possível criar o arquivo de teste na unidade.")
 
+    def _abrir_linux(self, caminho: Path) -> bool:
+        base = os.O_RDWR | os.O_CLOEXEC | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        direto = getattr(os, "O_DIRECT", 0)
+        sem_suporte = {errno.EINVAL, errno.EOPNOTSUPP, errno.ENOTTY}
+        for flags in (base | direto | os.O_DSYNC, base) if direto else (base,):
+            handle = None
+            try:
+                handle = os.open(caminho, flags, 0o600)
+                caminho.unlink()
+                if flags & direto:
+                    amostra = _BufferAlinhado(BLOCO_ALEA, BLOCO_ALEA)
+                    if os.pwritev(handle, [amostra.memoria], 0) != BLOCO_ALEA:
+                        raise OSError(errno.EIO, "A partição retornou uma escrita incompleta.")
+                    os.ftruncate(handle, 0)
+                self._handle = handle
+                return bool(flags & direto)
+            except OSError as error:
+                if handle is not None:
+                    os.close(handle)
+                if not (flags & direto and error.errno in sem_suporte):
+                    raise BenchError(f"Não foi possível criar o arquivo de teste. {error.strerror}") from error
+        raise BenchError("Não foi possível criar o arquivo de teste na partição.")
+
     def _fechar_handle(self) -> None:
         handle, self._handle = self._handle, None
-        if handle:
-            _kernel32.CloseHandle(wintypes.HANDLE(handle))
+        if handle is not None:
+            if os.name == "nt":
+                _kernel32.CloseHandle(wintypes.HANDLE(handle))
+            else:
+                os.close(handle)
 
     def _medir(self, caminho: Path, mount: str, opcoes: Opcoes, setor: int) -> Resultado:
         evitado = self._abrir(caminho)
@@ -593,10 +657,16 @@ class DiskBench:
         return max(0, min(tamanho, self._validos))
 
     def _flush(self) -> None:
-        if self._handle:
-            _kernel32.FlushFileBuffers(wintypes.HANDLE(self._handle))
+        if self._handle is not None:
+            if os.name == "nt":
+                _kernel32.FlushFileBuffers(wintypes.HANDLE(self._handle))
+            else:
+                os.fdatasync(self._handle)
 
     def _posicionar(self, offset: int) -> None:
+        if os.name != "nt":
+            os.lseek(self._handle, offset, os.SEEK_SET)
+            return
         novo = ctypes.c_longlong(0)
         if not _kernel32.SetFilePointerEx(wintypes.HANDLE(self._handle),
                                           ctypes.c_longlong(offset),
@@ -604,6 +674,16 @@ class DiskBench:
             raise BenchError("O disco recusou o posicionamento no arquivo de teste.")
 
     def _bloco(self, buffer: _BufferAlinhado, quantos: int, escrever: bool) -> int:
+        if os.name != "nt":
+            fn = os.writev if escrever else os.readv
+            try:
+                feitos = fn(self._handle, [buffer.memoria[:quantos]])
+            except OSError as error:
+                operacao = "escrita" if escrever else "leitura"
+                raise BenchError(f"O disco recusou a {operacao} do teste. {error.strerror}") from error
+            if escrever and feitos != quantos:
+                raise BenchError("O disco retornou uma escrita incompleta.")
+            return feitos
         feitos = wintypes.DWORD(0)
         fn = _kernel32.WriteFile if escrever else _kernel32.ReadFile
         if not fn(wintypes.HANDLE(self._handle), buffer.ponteiro, quantos,
@@ -684,8 +764,11 @@ class DiskBench:
             if decorrido >= duracao:
                 break
             for _ in range(64):
+                if self._parar.is_set():
+                    break
                 self._posicionar(sorteio.randrange(maximo) * BLOCO_ALEA)
-                self._bloco(buffer, BLOCO_ALEA, escrever)
+                if self._bloco(buffer, BLOCO_ALEA, escrever) != BLOCO_ALEA:
+                    raise BenchError("O disco retornou um bloco incompleto no teste de 4 KiB.")
                 operacoes += 1
             self._publicar(fase, min(1.0, decorrido / duracao))
         decorrido = time.monotonic() - comeco

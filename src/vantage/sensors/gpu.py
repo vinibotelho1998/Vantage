@@ -9,6 +9,8 @@ import os
 import shutil
 import subprocess
 import threading
+import time
+from pathlib import Path
 
 from .. import log
 
@@ -35,6 +37,90 @@ _FI_MEMORY_TEMP = 82
 # nvmlValueType -> membro da union que carrega o numero
 _FIELD_MEMBERS = {0: "dVal", 1: "uiVal", 2: "ulVal", 3: "ullVal", 4: "sllVal",
                   5: "siVal", 6: "usVal"}
+
+
+def _drm_client_vram(text: str) -> tuple[str, str, float] | None:
+    fields = {}
+    for line in text.splitlines():
+        key, _, value = line.partition(":")
+        if key.startswith("drm-"):
+            fields[key] = value.strip()
+    device, client = fields.get("drm-pdev"), fields.get("drm-client-id")
+    # Kernels AMD antigos publicam o mesmo contador com o nome drm-memory-vram.
+    resident = fields.get("drm-resident-vram", fields.get("drm-memory-vram", ""))
+    parts = resident.split()
+    if not device or not client or not client.isdecimal() or len(parts) != 2 or not parts[0].isdecimal():
+        return None
+    scale = {"B": 2**20, "KiB": 1024, "MiB": 1}.get(parts[1])
+    return (device.lower(), client, int(parts[0]) / scale) if scale else None
+
+
+class LinuxProcessVram:
+    """VRAM residente atribuída ao processo, sem varrer outros processos."""
+
+    def __init__(self, proc_root="/proc", *, clock=time.monotonic) -> None:
+        self._root = Path(proc_root)
+        self._clock = clock
+        self._wanted = self._pid = 0
+        self._start = ""
+        self._fds: tuple[str, ...] = ()
+        self._fds_at = float("-inf")
+
+    def follow(self, pid: int | None) -> None:
+        self._wanted = int(pid or 0)
+
+    @staticmethod
+    def _graphics_fds(directory: Path) -> tuple[str, ...]:
+        fds = []
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    try:
+                        target = os.readlink(entry.path)
+                    except OSError:
+                        continue
+                    if target.startswith("/dev/dri/"):
+                        fds.append(entry.name)
+        except OSError:
+            pass
+        return tuple(fds)
+
+    def read_mb(self, pci_address: str | None = None) -> float | None:
+        pid = self._wanted
+        if pid != self._pid:
+            self._pid, self._start, self._fds, self._fds_at = pid, "", (), float("-inf")
+        if pid <= 0:
+            return None
+        proc = self._root / str(pid)
+        try:
+            start = (proc / "stat").read_text().rsplit(")", 1)[-1].split()[19]
+        except (OSError, IndexError):
+            return None
+        # O PID pode ser reutilizado antes que o seletor de jogo receba a saída.
+        if self._start and start != self._start:
+            return None
+        self._start = start
+        now = self._clock()
+        if now - self._fds_at >= 5:
+            self._fds_at = now
+            self._fds = self._graphics_fds(proc / "fd")
+        clients: dict[tuple[str, str], float] = {}
+        for fd in self._fds:
+            try:
+                sample = _drm_client_vram((proc / "fdinfo" / fd).read_text())
+            except OSError:
+                continue
+            if sample is None:
+                continue
+            device, client, amount = sample
+            if pci_address and device != pci_address.lower():
+                continue
+            # Uma duplicação de descritor não cria um segundo cliente DRM.
+            key = device, client
+            clients[key] = max(amount, clients.get(key, 0.0))
+        if not clients or len({device for device, _ in clients}) != 1:
+            return None
+        return round(sum(clients.values()), 1)
 
 
 class GpuReader:

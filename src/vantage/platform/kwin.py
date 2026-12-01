@@ -26,36 +26,90 @@ NOME_DO_SCRIPT = "vantage-overlay"
 _SERVICO = "org.kde.KWin"
 
 
-def gerar_script(titulo: str, x: int, y: int, largura: int, altura: int) -> str:
-    """O JavaScript que o KWin roda: acha a janela pelo titulo e a fixa na posicao."""
-    return f"""\
-(function () {{
-    var alvo = {json.dumps(titulo)};
-    function ajustar(w) {{
+JS_JOGO = """\
+    // O app confirma se a janela ativa pertence a um jogo.
+    function jogo() {
+        var j = workspace.activeWindow;
+        if (!j || !j.normalWindow || j.minimized || j.deleted || j.caption === alvo || !j.output) return null;
+        return ignorar.indexOf(j.pid) < 0 ? j : null;
+    }
+"""
+
+_MODELO = """\
+(function () {
+    var alvo = @TITULO@;
+    var ignorar = [];
+    var canto = @CANTO@;
+    var fator = @FATOR@;
+    var padrao = { x: @X@, y: @Y@, width: @L@, height: @A@ };
+
+@JOGO@
+    function posicao() {
+        var j = jogo();
+        if (!j) return padrao;
+        var t = j.output.geometry;
+        var m = Math.max(8, Math.floor(t.height * fator));
+        var partes = canto.split("-");
+        var x = partes[1] === "right" ? t.x + t.width - padrao.width - m : t.x + m;
+        var y = partes[0] === "bottom" ? t.y + t.height - padrao.height - m : t.y + m;
+        return { x: x, y: y, width: padrao.width, height: padrao.height };
+    }
+    function ajustar(w) {
         if (!w || w.caption !== alvo) return;
         w.keepAbove = true;
         w.skipTaskbar = true;
         w.skipPager = true;
         w.skipSwitcher = true;
         w.noBorder = true;
-        w.frameGeometry = {{ x: {int(x)}, y: {int(y)}, width: {int(largura)}, height: {int(altura)} }};
-    }}
-    workspace.windowList().forEach(ajustar);
-    workspace.windowAdded.connect(ajustar);
-}})();
+        w.frameGeometry = posicao();
+    }
+    function reposicionar() {
+        workspace.windowList().forEach(ajustar);
+    }
+    function acompanhar(w) {
+        if (!w || w.caption === alvo) return;
+        w.outputChanged.connect(reposicionar);
+    }
+    workspace.windowList().forEach(acompanhar);
+    reposicionar();
+    workspace.windowAdded.connect(function (w) { acompanhar(w); ajustar(w); });
+    workspace.windowActivated.connect(reposicionar);
+    workspace.windowRemoved.connect(reposicionar);
+})();
 """
 
 
-def _chamar_dbus(caminho: str, interface: str, metodo: str, *args):
-    """Chamada ao KWin pelo barramento da sessao; devolve o primeiro valor ou None."""
-    from PySide6.QtDBus import QDBusConnection, QDBusInterface
+def gerar_script(titulo: str, x: int, y: int, largura: int, altura: int,
+                 canto: str = "top-left", fator: float = 0.012) -> str:
+    """O JavaScript que o KWin roda: acha a janela pelo titulo e a fixa na posicao.
 
-    iface = QDBusInterface(_SERVICO, caminho, interface, QDBusConnection.sessionBus())
-    if not iface.isValid():
+    O script recalcula o canto na tela da janela ativa. `x` e `y` são o
+    posicionamento inicial recebido do aplicativo.
+    """
+    return (_MODELO
+            .replace("@JOGO@", JS_JOGO)
+            .replace("@TITULO@", json.dumps(titulo))
+            .replace("@CANTO@", json.dumps(canto))
+            .replace("@FATOR@", repr(float(fator)))
+            .replace("@X@", str(int(x))).replace("@Y@", str(int(y)))
+            .replace("@L@", str(int(largura))).replace("@A@", str(int(altura))))
+
+
+def _chamar_dbus(caminho: str, interface: str, metodo: str, *args):
+    """Chamada com prazo curto ao KWin, sem introspecção síncrona."""
+    from PySide6.QtDBus import QDBus, QDBusConnection, QDBusMessage
+
+    bus = QDBusConnection.sessionBus()
+    if not bus.isConnected():
         return None
-    resposta = iface.call(metodo, *args)
+    mensagem = QDBusMessage.createMethodCall(_SERVICO, caminho, interface, metodo)
+    mensagem.setArguments(list(args))
+    resposta = bus.call(mensagem, QDBus.CallMode.Block, 1000)
+    if resposta.type() == QDBusMessage.MessageType.ErrorMessage:
+        return None
     valores = resposta.arguments()
-    return valores[0] if valores else True
+    # Dependendo da versão do QtDBus, uma resposta void vem como [None].
+    return valores[0] if valores and valores[0] is not None else True
 
 
 def _kwin_no_barramento() -> bool:
@@ -83,16 +137,17 @@ class Fixador:
     def __init__(self, chamar=_chamar_dbus, pasta: Path | None = None) -> None:
         self._chamar = chamar
         self._pasta = pasta
-        self._ultima: tuple[int, int, int, int] | None = None
+        self._ultima: tuple | None = None
         self._carregado = False
 
     def _arquivo(self) -> Path:
         pasta = self._pasta or paths.data_dir()
         return pasta / "kwin-overlay.js"
 
-    def aplicar(self, x: int, y: int, largura: int, altura: int) -> bool:
+    def aplicar(self, x: int, y: int, largura: int, altura: int,
+                canto: str = "top-left", fator: float = 0.012) -> bool:
         """Devolve True se o KWin aceitou o script (ou se ele ja' estava assim)."""
-        geometria = (int(x), int(y), int(largura), int(altura))
+        geometria = (int(x), int(y), int(largura), int(altura), canto, float(fator))
         if self._carregado and geometria == self._ultima:
             return True
         arquivo = self._arquivo()

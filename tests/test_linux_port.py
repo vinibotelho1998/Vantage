@@ -39,7 +39,7 @@ def test_varredura_e_sessao_do_steam_seguem_mesmo_appid(tmp_path, monkeypatch):
     steamapps = tmp_path / "steamapps"
     (steamapps / "common" / "Um Jogo").mkdir(parents=True)
     (steamapps / "appmanifest_42.acf").write_text('"name" "Um Jogo"\n"installdir" "Um Jogo"')
-    monkeypatch.setattr(art, "_steam_root", lambda: tmp_path)
+    monkeypatch.setattr(art, "_steam_roots", lambda: [tmp_path])
     [game] = gamescan.scan()
     requests = []
     monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: requests.append(url.toString()) or True)
@@ -52,6 +52,31 @@ def test_varredura_e_sessao_do_steam_seguem_mesmo_appid(tmp_path, monkeypatch):
     assert not app._steam_running()
     reaper.cmdline = lambda: ["reaper", "SteamLaunch", "AppId=42"]
     assert app._steam_running()
+
+
+def test_steam_espera_a_janela_mesmo_que_o_processo_de_preparacao_saia(monkeypatch):
+    from vantage.core import session
+
+    game = session.GameSession("steam://rungameid/42", start_grace=180, exit_grace=6)
+    game._steam_id = "42"
+    game.started_at = 10.0
+    now = 11.0
+    launcher_alive = True
+    monkeypatch.setattr(session.time, "monotonic", lambda: now)
+    monkeypatch.setattr(game, "_alive", lambda: launcher_alive)
+    monkeypatch.setattr(game, "owns_linux_window", lambda pid: pid == 123)
+    monkeypatch.setattr(session.psutil, "Process", lambda pid: SimpleNamespace(pid=pid))
+
+    assert game.running()
+    assert not game.ever_started
+    launcher_alive = False
+    now = 21.0
+    assert game.running()
+    assert not game.confirm_linux_game(456)
+    assert game.confirm_linux_game(123)
+    assert game.ever_started
+    now = 28.0
+    assert not game.running()
 
 
 def test_autostart_xdg_sem_dependencia_do_diretorio_atual(tmp_path, monkeypatch):
@@ -76,3 +101,20 @@ def test_acao_de_processo_preserva_pid_uno():
     assert bloqueio_encerrar("systemd", 1)
     assert bloqueio_encerrar("vantage", os.getpid())
     assert not bloqueio_encerrar("jogo", 424242)
+
+
+def test_varredura_multiplas_instalacoes_exclui_componentes_steam(tmp_path, monkeypatch):
+    from vantage.platform import art, gamescan
+
+    native, flatpak = tmp_path / "native", tmp_path / "flatpak"
+    monkeypatch.setattr(art, "_linux_steam_candidates", lambda: (native, flatpak, native))
+    for root, appid, title in ((native, 42, "Operation Update"),
+                               (native, 1493710, "Proton Experimental"),
+                               (native, 4183110, "Steam Linux Runtime 4.0"),
+                               (flatpak, 43, "Segundo jogo")):
+        steamapps = root / "steamapps"
+        (steamapps / "common" / title).mkdir(parents=True)
+        (steamapps / f"appmanifest_{appid}.acf").write_text(f'"name" "{title}"\n"installdir" "{title}"')
+
+    assert art._steam_roots() == [native, flatpak]
+    assert [game.name for game in gamescan.scan()] == ["Operation Update", "Segundo jogo"]

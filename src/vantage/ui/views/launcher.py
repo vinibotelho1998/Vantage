@@ -31,12 +31,13 @@ from ...platform import art
 if os.name == "nt":
     from ...platform import displays as D, win
 else:
+    from ...platform import kscreen
     from ...platform import linux_desktop as D
 from ...platform import gamescan
 from ...sensors import procs as P
 from ..bigpicture import tempo_medido, ultima_sessao
 from ..components import (Badge, Card, IconButton, PillButton, divider,
-                          font, label)
+                          elide_label, font, label)
 from .base import View, scroll_page
 
 _EXTS = (".exe", ".lnk", ".url", ".bat", ".cmd")
@@ -263,6 +264,7 @@ class LauncherView(View):
 
         self.status = label("", 9, color=theme.MUTE)
         self.status.setVisible(False)
+        self.status.setWordWrap(True)
         root.addWidget(self.status)
 
         page, self.lay = scroll_page()
@@ -303,30 +305,56 @@ class LauncherView(View):
         barra.addStretch(1)
         self.lay.addLayout(barra)
 
-        card_como = Card("Como funciona", theme.CPU)
-        texto = label(_COMO_FUNCIONA if os.name == "nt" else "Abra executáveis Linux e jogos instalados pelo Steam. O Steam gerencia o Proton para os títulos de Windows.", 9, color=theme.TXT)
-        texto.setWordWrap(True)
-        card_como.add(texto)
-        # Mostrar o arranjo de agora e' o que torna a promessa verificavel: e'
-        # exatamente para este estado que as telas voltam quando o jogo fecha.
         self.estado_telas = label("", 8.5, color=theme.MUTE)
         self.estado_telas.setWordWrap(True)
-        card_como.add(self.estado_telas)
-        self.lay.addWidget(card_como)
-
-        card_drop = Card("Adicionar", theme.FPS,
-                         "arraste o executável ou o atalho do jogo para cá")
-        card_drop.add(DropZone(self._add_files))
-        self.lay.addWidget(card_drop)
+        if os.name == "nt":
+            card_como = Card("Como funciona", theme.CPU)
+            texto = label(_COMO_FUNCIONA, 9, color=theme.TXT)
+            texto.setWordWrap(True)
+            card_como.add(texto)
+            card_como.add(self.estado_telas)
+            self.lay.addWidget(card_como)
+        else:
+            card_session = Card("Sessão de jogo", theme.OK)
+            self._session_title = label("", 11, QFont.Weight.DemiBold, theme.TXT)
+            self._session_title.setWordWrap(True)
+            card_session.add(self._session_title)
+            self._session_status = label("", 9, color=theme.MUTE)
+            self._session_status.setWordWrap(True)
+            card_session.add(self._session_status)
+            controls = QHBoxLayout()
+            controls.addWidget(self.estado_telas, 1)
+            self._restore_displays = PillButton("Voltar para a mesa", theme.WARN)
+            restore = getattr(app, "return_to_linux_desktop", None)
+            if restore:
+                self._restore_displays.clicked.connect(restore)
+            self._restore_displays.hide()
+            controls.addWidget(self._restore_displays)
+            card_session.add_layout(controls)
+            self.lay.addWidget(card_session)
 
         self.card_list = Card("Meus jogos", theme.DISK)
+        self._search = QLineEdit()
+        self._search.setAccessibleName("Buscar na biblioteca de jogos")
+        self._search.setPlaceholderText("Buscar um jogo")
+        self._search.setClearButtonEnabled(True)
+        self._search.textChanged.connect(self._filter_visible)
+        self.card_list.add(self._search)
+        self._rows = []
+        self._empty = label("", 9, color=theme.MUTE)
+        self.card_list.add(self._empty)
         self.items_box = QVBoxLayout()
         self.items_box.setSpacing(theme.scaled(8))
         self.card_list.add_layout(self.items_box)
         self.lay.addWidget(self.card_list)
+
+        card_drop = Card("Adicionar executável", theme.FPS)
+        card_drop.add(DropZone(self._add_files))
+        self.lay.addWidget(card_drop)
         self.lay.addStretch(1)
 
-        self._refresh()
+        self._refresh(query_displays=os.name == "nt")
+        self._sync_session()
 
     def _procurar(self) -> None:
         """Varre os discos e oferece o que achou.
@@ -394,14 +422,29 @@ class LauncherView(View):
         except Exception as e:                                   # noqa: BLE001
             self.notify(f"não consegui abrir: {e}", theme.BAD)
 
-    def _descrever_telas(self) -> str:
-        """Uma linha dizendo como as telas estao agora."""
+    def _telas(self):
+        if os.name != "nt" and kscreen.available():
+            try:
+                return kscreen.list_displays(with_modes=False), True
+            except (OSError, RuntimeError):
+                pass
         try:
-            telas = D.list_displays(with_modes=False)
+            return D.list_displays(with_modes=False), os.name == "nt"
         except Exception:                                    # noqa: BLE001
-            return ""
+            return [], os.name == "nt"
+
+    def _descrever_telas(self, telas) -> str:
+        """Uma linha dizendo como as telas estao agora."""
         if not telas:
             return ""
+        if os.name != "nt":
+            jogo = getattr(self.cfg, "linux_game_display", "")
+            if jogo:
+                tela = next((d for d in telas if d.monitor_id == jogo), None)
+                if tela is None:
+                    return "A tela de jogo configurada em Telas está desconectada."
+                state = "ligada" if tela.active else "liga ao jogar"
+                return f"Tela padrão · {tela.name} · {state}"
         partes = []
         for d in telas:
             if d.primary:
@@ -410,9 +453,9 @@ class LauncherView(View):
                 partes.append(d.name)
             else:
                 partes.append(f"{d.name} (desligada)")
-        return ("Telas ativas:  " if os.name != "nt" else "Ao fechar o jogo, volta para:  ") + "   ·   ".join(partes)
+        return ("Telas · " if os.name != "nt" else "Ao fechar o jogo, volta para:  ") + "   ·   ".join(partes)
 
-    def _targets(self) -> list[tuple[str, str]]:
+    def _targets(self, telas, configuraveis: bool) -> list[tuple[str, str]]:
         """Opcoes de tela para o combo.
 
         So' telas. Perfil de tela saiu daqui: ele mexe na topologia inteira,
@@ -423,8 +466,10 @@ class LauncherView(View):
         """
         opcoes = [("Não mexer nas telas", "")]
         if os.name != "nt":
-            return opcoes
-        for disp in D.list_displays(with_modes=False):
+            if not configuraveis:
+                return []
+            opcoes = [("Usar tela de jogo padrão", ""), ("Manter as telas como estão", "unchanged")]
+        for disp in telas:
             if not disp.monitor_id:
                 continue
             # Tela apagada continua na lista: a TV vive desligada e so' acorda
@@ -473,6 +518,25 @@ class LauncherView(View):
 
     def on_activate(self) -> None:
         self._refresh()
+        self._sync_session()
+
+    def on_system(self, _data) -> None:
+        self._sync_session()
+
+    def _sync_session(self) -> None:
+        if os.name == "nt":
+            return
+        status = getattr(self.app, "linux_game_status", None)
+        title, details, can_restore = status() if status else ("", "", False)
+        caption = title or "Nenhuma sessão acompanhada"
+        if self._session_title.text() != caption:
+            self._session_title.setText(caption)
+        if self._session_status.text() != details:
+            self._session_status.setText(details)
+        self._session_status.setVisible(bool(details))
+        self.estado_telas.setVisible(not title and bool(self.estado_telas.text()))
+        if self._restore_displays.isHidden() == can_restore:
+            self._restore_displays.setVisible(can_restore)
 
     def _encher_tela_bp(self, alvos: list[tuple[str, str]]) -> None:
         """Reaproveita a lista de telas dos jogos, trocando so' o prefixo.
@@ -498,25 +562,38 @@ class LauncherView(View):
         self.cfg.bigpicture_target = self.bp_tela.currentData() or ""
         self.cfg.save()
 
-    def _refresh(self) -> None:
+    def _refresh(self, query_displays=True) -> None:
         _clear(self.items_box)
-        self.estado_telas.setText(self._descrever_telas())
+        self._rows.clear()
+        telas, configuraveis = self._telas() if query_displays else ([], False)
+        self.estado_telas.setText(self._descrever_telas(telas))
+        alvos = self._targets(telas, configuraveis)
         # Antes da saida antecipada de lista vazia: a grade tem tela propria
         # mesmo sem jogo nenhum cadastrado.
-        self._encher_tela_bp(self._targets())
+        if os.name == "nt":
+            self._encher_tela_bp(alvos)
 
         itens = self.cfg.launch_items
-        if not itens:
-            self.items_box.addWidget(
-                label("Adicione um jogo para começar", 9,
-                      color=theme.FAINT))
-            return
-
-        alvos = self._targets()
         for index, item in enumerate(itens):
-            self.items_box.addWidget(self._build_row(index, item, alvos))
-            if index < len(itens) - 1:
-                self.items_box.addWidget(divider())
+            separator = divider()
+            row = self._build_row(index, item, alvos)
+            self.items_box.addWidget(separator)
+            self.items_box.addWidget(row)
+            self._rows.append((item, row, separator))
+        self._search.setVisible(bool(itens))
+        self._filter_visible()
+
+    def _filter_visible(self) -> None:
+        search = self._search.text().strip().casefold()
+        matches = 0
+        for item, row, separator in self._rows:
+            visible = search in item["name"].casefold()
+            row.setVisible(visible)
+            separator.setVisible(visible and matches > 0)
+            matches += visible
+        self._empty.setText("Nenhum jogo com esse nome." if self._rows else "Adicione um jogo para começar.")
+        self._empty.setVisible(matches == 0)
+        self.card_list.set_hint(f"{matches} de {len(self._rows)}" if search else str(matches))
 
     def _build_row(self, index: int, item: dict, alvos: list[tuple[str, str]]) -> QWidget:
         holder = QWidget()
@@ -537,6 +614,7 @@ class LauncherView(View):
         topo.setSpacing(theme.scaled(8))
         nome = QLineEdit(item["name"])
         nome.setMaximumWidth(theme.scaled(220))
+        nome.setCursorPosition(0)
         nome.editingFinished.connect(
             lambda i=index, w=nome: self._set(i, "name", w.text().strip()))
         topo.addWidget(nome)
@@ -569,19 +647,26 @@ class LauncherView(View):
 
         meio = QHBoxLayout()
         meio.setSpacing(theme.scaled(8))
-        if os.name == "nt":
+        if alvos:
             meio.addWidget(label("Ao abrir", 8.5, color=theme.MUTE))
         combo = QComboBox()
+        combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        combo.setMinimumContentsLength(10)
         for texto, valor in alvos:
             combo.addItem(texto, valor)
         atual = combo.findData(item.get("target", ""))
+        if os.name != "nt" and atual < 0 and item.get("target", "").startswith("primary:"):
+            combo.addItem("Tela escolhida (desconectada)", item["target"])
+            atual = combo.count() - 1
         combo.setCurrentIndex(max(0, atual))
         combo.currentIndexChanged.connect(
             lambda _i, idx=index, w=combo: self._set(idx, "target", w.currentData()))
-        combo.setVisible(os.name == "nt")
+        combo.setVisible(bool(alvos))
         meio.addWidget(combo, 1)
 
         prio = QComboBox()
+        prio.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        prio.setMinimumContentsLength(10)
         prio.addItem("Prioridade normal", "")
         for opcao in P.PRIORIDADES:
             if opcao.chave == "normal":
@@ -597,7 +682,7 @@ class LauncherView(View):
         if os.name != "nt":
             prio.setVisible(not item["path"].startswith("steam://"))
             prio.setToolTip("Define o valor nice do executável lançado. Aumentar a prioridade exige permissão do sistema.")
-        meio.addWidget(prio)
+        meio.addWidget(prio, 1)
 
         gravar = QCheckBox("gravar métricas da partida")
         gravar.setToolTip("Acompanha o jogo do início ao fim e guarda o resumo em "
@@ -605,8 +690,9 @@ class LauncherView(View):
                           "20 KB fixos; não cresce com a duração da partida.")
         gravar.setChecked(bool(item.get("bench", True)))
         gravar.toggled.connect(lambda on, i=index: self._set(i, "bench", bool(on)))
-        gravar.setVisible(os.name == "nt")
-        meio.addWidget(gravar)
+        opcoes = QVBoxLayout()
+        opcoes.setSpacing(theme.scaled(2))
+        opcoes.addWidget(gravar)
 
         bp = QCheckBox("voltar ao Big Picture quando o jogo fechar")
         bp.setToolTip("Em vez da janela normal, a grade de jogos reaparece na "
@@ -614,7 +700,7 @@ class LauncherView(View):
                       "alcança o teclado para reabrir.")
         bp.setChecked(bool(item.get("voltar_bp", False)))
         bp.toggled.connect(lambda on, i=index: self._set(i, "voltar_bp", bool(on)))
-        meio.addWidget(bp)
+        opcoes.addWidget(bp)
 
         voltar = QCheckBox("voltar ao normal quando o jogo fechar")
         voltar.setToolTip("O app acompanha o processo do jogo e desfaz a troca "
@@ -622,21 +708,22 @@ class LauncherView(View):
         voltar.setChecked(bool(item.get("restore", True)))
         voltar.toggled.connect(lambda on, i=index: self._set(i, "restore", bool(on)))
         voltar.setVisible(os.name == "nt")
-        meio.addWidget(voltar)
+        opcoes.addWidget(voltar)
         ajustes_col.addLayout(meio)
+        ajustes_col.addLayout(opcoes)
 
         rodape = QHBoxLayout()
         rodape.setSpacing(theme.scaled(8))
         remover = PillButton("Remover", theme.BAD)
         remover.clicked.connect(lambda i=index: self._remove(i))
-        caminho = label(item["path"], 8, color=theme.FAINT)
+        caminho = elide_label(item["path"], 8, color=theme.FAINT)
         caminho.setToolTip(item["path"])
-        rodape.addWidget(caminho, 1)
-
+        ajustes_col.addWidget(caminho)
         origem = art.origin(item)
-        rodape.addWidget(label(art.ORIGIN_LABEL[origem], 8,
-                               color=theme.MUTE if origem in ("escolhida", "steam")
-                               else theme.FAINT))
+        fonte = elide_label(art.ORIGIN_LABEL[origem], 8,
+                            color=theme.MUTE if origem in ("escolhida", "steam") else theme.FAINT)
+        fonte.setToolTip(fonte.text())
+        rodape.addWidget(fonte, 1)
         capa = PillButton("Trocar capa" if origem == "escolhida" else "Escolher capa",
                           theme.MUTE)
         capa.clicked.connect(lambda i=index: self._escolher_capa(i))
@@ -726,6 +813,8 @@ class LauncherView(View):
         except IndexError:
             return
         self._save()
+        if key == "name":
+            self._filter_visible()
 
     def _play(self, index: int) -> None:
         try:
@@ -733,7 +822,11 @@ class LauncherView(View):
         except IndexError:
             return
         ok, msg = self.app.play_item(item)
-        self.notify(msg, theme.OK if ok else theme.BAD)
+        if os.name != "nt" and ok and getattr(self.app, "linux_game_status", None):
+            self.status.hide()
+            self._sync_session()
+        else:
+            self.notify(msg, theme.OK if ok else theme.BAD)
 
     def notify(self, text: str, color: str = theme.MUTE) -> None:
         self.status.setText(text)

@@ -17,6 +17,7 @@ if os.name == "nt":
     from .platform import win
     from .platform.instancia import InstanciaUnica
 else:
+    from .platform.linux_desktop import desktop_file_name
     from .platform.linux_instance import InstanciaUnica
 
 
@@ -78,11 +79,11 @@ def main() -> int:
         _identidade_na_barra()
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    QGuiApplication.setDesktopFileName("vantage" if os.name == "nt" else desktop_file_name())
     qt = QApplication(sys.argv)
     qt.setApplicationName("Vantage")
     qt.setApplicationVersion(__version__)
     qt.setOrganizationName("Vantage")
-    qt.setDesktopFileName("vantage")
     icon = paths.asset("icon.ico" if os.name == "nt" else "icon.png")
     if icon.exists():
         qt.setWindowIcon(QIcon(str(icon)))

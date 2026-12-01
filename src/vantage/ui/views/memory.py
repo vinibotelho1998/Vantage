@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-
+import sys
 import threading
 
 from PySide6.QtCore import QPoint, Qt, QTimer
@@ -21,8 +21,7 @@ from ... import config, theme
 from ...core import units
 if os.name == "nt":
     from ...platform import memclean
-    from ...sensors import diskbench
-from ...sensors import diskhealth
+from ...sensors import diskbench, diskhealth
 from ..charts import BarMeter, Plot, Sparkline, TimeSeriesChart
 from ..components import Badge, Card, KpiStrip, MetricList, PillButton, dimm_color, label
 from ..components import linha_opcional as _linha
@@ -30,7 +29,8 @@ from .base import View, scroll_page
 
 _KPIS = [
     ("used", "Em uso", "GB"), ("pct", "Ocupação", "%"), ("avail", "Disponível", "GB"),
-    ("freq", "Frequência", "MHz"), ("temp", "Temperatura", "°C"), ("swap", "Paginação", "GB"),
+    ("freq", "Frequência", "MHz"), ("temp", "Temperatura", "°C"),
+    ("swap", "Paginação" if os.name == "nt" else "Swap", "GB"),
     ("disk", "Disco do sistema", "%"),
 ]
 
@@ -81,10 +81,7 @@ _EXPLICA_TAMANHO = (
 )
 
 _EXPLICA_FILA = (
-    "Fila 1: uma operação por vez, cada uma esperando a anterior; é o que um jogo "
-    "carregando textura faz. Fila maior exigiria I/O assíncrono de verdade "
-    "(OVERLAPPED), que este motor não usa; oferecer QD32 aqui seria um QD1 com "
-    "rótulo errado, então só QD1 é oferecido."
+    "Uma operação de leitura ou escrita por vez (QD1)."
 )
 
 _EXPLICA_SO_LEITURA = (
@@ -100,7 +97,7 @@ class MemoryView(View):
 
     def __init__(self, app) -> None:
         super().__init__(app)
-        self._bench = diskbench.DiskBench() if os.name == "nt" else None
+        self._bench = diskbench.DiskBench() if os.name == "nt" or sys.platform.startswith("linux") else None
         self._probe = diskhealth.ReliabilityProbe()
         self._probe_liberado = False
         self._mounts: list[str] = []
@@ -125,21 +122,23 @@ class MemoryView(View):
         row = QHBoxLayout()
         row.setSpacing(theme.scaled(theme.GAP))
         card_ram = Card("Memória do sistema", theme.RAM)
+        swap_name = "Arquivo de paginação" if os.name == "nt" else "Swap"
+        swap_plot = "Paginação %" if os.name == "nt" else "Swap %"
         self.ram_chart = TimeSeriesChart([
             Plot("ram", "RAM %", theme.RAM),
-            Plot("swap", "Paginação %",theme.FAINT, width=1.4, dashed=True),
+            Plot("swap", swap_plot, theme.FAINT, width=1.4, dashed=True),
         ], y_max=100.0, height=175)
         card_ram.add(self.ram_chart, 1)
         self.ram_rows = MetricList([
             ("total", "Total"), ("used", "Em uso"), ("cached", "Cache do sistema"),
             ("avail", "Disponível"), ("jogo", "Jogo em foco"),
-            ("jogo_ws", "Residente do jogo"), ("swap", "Arquivo de paginação"),
-            ("modules", "Módulos"), ("temp", "Pente mais quente"),
+            ("jogo_ws", "Residente do jogo"), ("swap", swap_name),
+            ("modules", "Módulos"), ("temp", "Pente mais quente"), ("pressure", "Espera por RAM · 10 s"),
         ])
+        self.ram_rows.row("pressure").setVisible(False)
+        self.ram_rows.row("pressure").setToolTip("Tempo em que pelo menos uma tarefa esperou memória.")
         card_ram.add(self.ram_rows)
-        # Uma linha por pente, criada uma vez e escondida enquanto nao ha' leitura:
-        # a temperatura dos modulos so' existe com o app elevado, e o numero de
-        # pentes muda de maquina para maquina.
+        # Uma linha por pente, criada uma vez e escondida enquanto não há leitura.
         self.mod_rows = MetricList([(f"m{i}", "") for i in range(_MAX_DIMMS)])
         card_ram.add(self.mod_rows)
         for i in range(_MAX_DIMMS):
@@ -157,7 +156,10 @@ class MemoryView(View):
         self.io_rows = MetricList([
             ("read", "Leitura"), ("write", "Escrita"), ("total", "Total agora"),
             ("temp", "Temperatura NVMe"), ("drives", "Unidades"), ("uptime", "Ligado há"),
+            ("pressure", "Espera por E/S · 10 s"),
         ])
+        self.io_rows.row("pressure").setVisible(False)
+        self.io_rows.row("pressure").setToolTip("Tempo em que pelo menos uma tarefa esperou entrada ou saída.")
         card_io.add(self.io_rows)
         row.addWidget(card_io, 1)
         lay.addLayout(row, 3)
@@ -241,6 +243,7 @@ class MemoryView(View):
         linha.addWidget(self.btn_cancelar)
         linha.addStretch(1)
         self.bench_badge = Badge("parado", theme.FAINT)
+        self.bench_badge.setTextFormat(Qt.TextFormat.PlainText)
         linha.addWidget(self.bench_badge)
         self.card_bench.add_layout(linha)
         self.card_bench.add_layout(self._montar_opcoes_bench())
@@ -270,6 +273,7 @@ class MemoryView(View):
         grade.setHorizontalSpacing(theme.scaled(8))
         grade.setVerticalSpacing(theme.scaled(4))
         self.opt_unidade = _Escolha(theme.GPU, self._opcoes_unidade, self._set_unidade)
+        self.opt_unidade.setTextFormat(Qt.TextFormat.PlainText)
         self.opt_tamanho = _Escolha(theme.GPU, _opcoes_tamanho, self._set_tamanho)
         self.opt_tamanho.setToolTip(_EXPLICA_TAMANHO)
         self.opt_tempo = _Escolha(theme.GPU, _opcoes_tempo, self._set_tempo)
@@ -365,12 +369,20 @@ class MemoryView(View):
         self.limpeza_status.setStyleSheet(f"color: {cor}; background: transparent;")
 
     def _opcoes_unidade(self) -> list[tuple[str, str]]:
-        return [(m, m) for m in (self._mounts or ["C:\\"])]
+        return [(m, m) for m in self._unidades_bench()]
+
+    def _unidades_bench(self) -> list[str]:
+        return self._mounts or (["C:\\"] if os.name == "nt" else [])
 
     def _unidade_bench(self) -> str:
         """A unidade escolhida, ou a primeira que o coletor listou."""
-        escolhida = (self.cfg.diskbench_drive or "").strip()
-        return escolhida or (self._mounts or ["C:\\"])[0]
+        mounts = self._unidades_bench()
+        escolhida = self.cfg.diskbench_drive or ""
+        if os.name == "nt":
+            return escolhida.strip() or mounts[0]
+        if escolhida in mounts:
+            return escolhida
+        return next(iter(mounts), "") if not escolhida else ""
 
     def _guardar(self) -> None:
         """Persiste a escolha. `save_settings` pode nao existir num app de teste."""
@@ -418,7 +430,15 @@ class MemoryView(View):
 
     def _sync_opcoes_bench(self) -> None:
         opcoes = self._opcoes_bench()
-        self.opt_unidade.mostrar(self._unidade_bench())
+        mount = self._unidade_bench()
+        texto = mount or ("Escolher unidade" if self._mounts else "Sem unidade disponível")
+        if mount and os.name != "nt":
+            texto = self.opt_unidade.fontMetrics().elidedText(
+                mount, Qt.TextElideMode.ElideMiddle, theme.scaled(115))
+        self.opt_unidade.mostrar(texto)
+        self.opt_unidade.setToolTip(mount)
+        self.opt_unidade.setEnabled(bool(self._unidades_bench()))
+        self.btn_testar.setEnabled(bool(mount) or self._bench_rodando)
         self.opt_tamanho.mostrar(_rotulo_tamanho(self.cfg.diskbench_size_mib))
         self.opt_tempo.mostrar(_rotulo_tempo(self.cfg.diskbench_seconds))
         for chave, botao in self._fase_botoes.items():
@@ -435,10 +455,13 @@ class MemoryView(View):
         self.bench_resumo.setText(resumo)
 
     def _iniciar_bench(self, mount: str | None = None) -> None:
-        mount = mount or self._unidade_bench()
-        ok, erro = self._bench.iniciar(mount, self._opcoes_bench())
+        mount = mount if isinstance(mount, str) else self._unidade_bench()
+        if mount:
+            ok, erro = self._bench.iniciar(mount, self._opcoes_bench())
+        else:
+            ok, erro = False, "Escolha uma unidade disponível para testar."
         if not ok:
-            self.bench_badge.update_badge("recusado", theme.BAD)
+            self._atualizar_bench_badge("recusado", theme.BAD)
             self.bench_aviso.setText(erro)
             self.bench_aviso.setStyleSheet(f"color: {theme.BAD}; background: transparent;")
             return
@@ -454,22 +477,30 @@ class MemoryView(View):
         self._timer.start()
 
     def _cancelar_bench(self) -> None:
-        self.bench_badge.update_badge("cancelando", theme.WARN)
+        self._atualizar_bench_badge("cancelando", theme.WARN)
         self._bench.cancelar(esperar=0.0)
+
+    def _atualizar_bench_badge(self, texto: str, cor: str) -> None:
+        self.bench_badge.setToolTip(texto)
+        if os.name != "nt":
+            texto = self.bench_badge.fontMetrics().elidedText(
+                texto, Qt.TextElideMode.ElideMiddle, theme.scaled(160))
+        self.bench_badge.update_badge(texto, cor)
 
     def _tick_tarefas(self) -> None:
         """Unico ponto onde o estado das threads vira widget."""
         ocupado = False
-        estado = self._bench.estado()
+        estado = self._bench.estado() if self._bench is not None else {"ativo": False}
         if estado["ativo"]:
             ocupado = True
-            self.bench_badge.update_badge(
+            self._atualizar_bench_badge(
                 f"{estado['unidade']} · {estado['fase']}", theme.GPU)
             self.bench_progress.setValue(int(estado["progresso"] * 1000))
         elif self._bench_rodando:
             self._bench_rodando = False
             self.btn_cancelar.setVisible(False)
             self.btn_testar.setText("Testar unidade")
+            self.btn_testar.setEnabled(bool(self._unidade_bench()))
             self._mostrar_bench(estado)
 
         if self._limpeza is not None:
@@ -498,21 +529,21 @@ class MemoryView(View):
 
     def _mostrar_bench(self, estado: dict) -> None:
         if estado["erro"]:
-            self.bench_badge.update_badge("falhou", theme.BAD)
+            self._atualizar_bench_badge("falhou", theme.BAD)
             self.bench_progress.setValue(0)
             self.bench_aviso.setText(estado["erro"])
             self.bench_aviso.setStyleSheet(f"color: {theme.BAD}; background: transparent;")
             return
         r = estado["resultado"]
         if r is None:
-            self.bench_badge.update_badge("cancelado", theme.WARN)
+            self._atualizar_bench_badge("cancelado", theme.WARN)
             self.bench_progress.setValue(0)
             return
         if r.cancelado:
-            self.bench_badge.update_badge("cancelado · parcial", theme.WARN)
+            self._atualizar_bench_badge("cancelado · parcial", theme.WARN)
             self.bench_progress.setValue(0)
         else:
-            self.bench_badge.update_badge(f"{r.unidade} · {r.segundos:.0f}s", theme.OK)
+            self._atualizar_bench_badge(f"{r.unidade} · {r.segundos:.0f}s", theme.OK)
             self.bench_progress.setValue(1000)
         self._mostrar_linhas_bench(r.fases)
         self.bench_rows.set("wseq", units.rate(r.escrita_seq), theme.DISK)
@@ -594,15 +625,28 @@ class MemoryView(View):
         drives = d.get("disks") or []
         self.io_rows.set("drives", str(len(drives)))
         self.io_rows.set("uptime", units.duration(d.get("uptime")))
+        pressure = d.get("linux_pressure") or {}
+        for rows, resource in ((self.ram_rows, "memory"), (self.io_rows, "io")):
+            some = pressure.get(f"{resource}_some")
+            _linha(rows, "pressure", some, lambda value: f"{value:.2f}%", theme.MUTE)
+            full = pressure.get(f"{resource}_full")
+            rows.row("pressure").set_stat(f"todas as tarefas ativas {full:.2f}%" if full is not None else "")
 
-        mounts = [x.get("mount", "") for x in drives if x.get("mount")]
-        if self._bench is not None and mounts != self._mounts:
-            # A lista de unidades so' chega com o primeiro snapshot; ate' la' a
-            # pilula mostra um palpite, e trocar de unidade so' e' possivel aqui.
-            self._mounts = mounts
-            self._sync_opcoes_bench()
+        if self._bench is not None:
+            mounts = [x["mount"] for x in drives if self._unidade_testavel(x)]
+            if mounts != self._mounts:
+                self._mounts = mounts
+                self._sync_opcoes_bench()
         self._sync_drives(drives)
         self._sync_saude()
+
+    @staticmethod
+    def _unidade_testavel(disco: dict) -> bool:
+        mount = disco.get("mount") or ""
+        if os.name == "nt":
+            return bool(mount)
+        return (os.path.isabs(mount) and (disco.get("device") or "").startswith("/dev/")
+                and "ro" not in (disco.get("opts") or "").split(","))
 
     def _sync_modulos(self, modulos: list) -> None:
         """Um pente por linha, com a faixa de cor que ele mesmo declara.
@@ -625,9 +669,11 @@ class MemoryView(View):
             linha.set(units.temp(mod["temp"]),
                       theme.dimm_temp_color(mod["temp"], mod.get("high"),
                                             mod.get("critical")))
-            limites = [x for x in (mod.get("high"), mod.get("critical")) if x]
-            linha.set_stat(f"limite {limites[0]:.0f} / crítico {limites[-1]:.0f} °C"
-                           if len(limites) == 2 else "")
+            high, critical = mod.get("high"), mod.get("critical")
+            limites = [f"limite {high:.0f} °C"] if high is not None else []
+            if critical is not None:
+                limites.append(f"crítico {critical:.0f} °C")
+            linha.set_stat(" · ".join(limites))
 
     def _sync_drives(self, drives: list[dict]) -> None:
         while len(self._drive_widgets) < len(drives):

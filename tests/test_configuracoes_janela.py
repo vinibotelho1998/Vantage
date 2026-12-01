@@ -170,7 +170,7 @@ def test_restaurar_e_salvar_leva_cada_campo_da_janela_ao_padrao():
             "dash_cards": ["cpu"], "history_window": 300, "smooth_lines": False,
             "fill_area": False, "show_grid": False, "chart_glow": False,
             "fps_window": 30.0, "fps_now_window": 2.0, "fps_only_fullscreen": True,
-            "overlay_enabled": False, "overlay_auto_game": False,
+            "overlay_enabled": False,
             "overlay_corner": "bottom-right", "overlay_opacity": 0.5, "overlay_scale": 1.5,
             "overlay_refresh_hz": 6.0, "overlay_graph_seconds": 120, "overlay_columns": 2,
             "overlay_metrics": ["fps"], "mem_volt_rail": "Voltage #7",

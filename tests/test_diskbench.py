@@ -6,9 +6,12 @@ nao deixar sobra de execucao anterior, parar de verdade quando mandam parar, e
 so' entao a aritmetica da medida. Nada aqui toca no disco de verdade: o I/O e'
 substituido por contador; o unico arquivo criado e' o `tmp_path` do pytest.
 """
+import os
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from vantage.sensors import diskbench
 
@@ -91,7 +94,8 @@ def test_unidade_de_rede_e_optica_sao_recusadas():
 def test_pasta_de_teste_fica_na_unidade_escolhida():
     """Escrever noutra unidade mediria o disco errado e encheria o disco errado."""
     temp = Path(tempfile.gettempdir())
-    assert diskbench._pasta_base(temp.drive + "\\") == temp
+    mount = temp.drive + "\\" if os.name == "nt" else str(temp)
+    assert diskbench._pasta_base(mount) == temp
 
 
 def test_limpar_sobras_so_apaga_o_que_e_nosso_e_ja_esfriou(tmp_path, monkeypatch):
@@ -104,7 +108,8 @@ def test_limpar_sobras_so_apaga_o_que_e_nosso_e_ja_esfriou(tmp_path, monkeypatch
     alheia = tmp_path / "documentos-importantes"
     for pasta in (nossa_velha, nossa_nova, alheia):
         pasta.mkdir()
-        (pasta / "teste.tmp").write_bytes(b"x")
+        if os.name == "nt" or pasta != nossa_velha:
+            (pasta / "teste.tmp").write_bytes(b"x")
     antigo = time.time() - diskbench.IDADE_SOBRA_S - 60
     os.utime(nossa_velha, (antigo, antigo))
 
@@ -386,3 +391,39 @@ def test_o_tempo_escolhido_chega_em_todas_as_fases():
     motor._medir(Path("teste.tmp"), "X:\\", opcoes, setor=4096)
     assert seq == [(3.0, opcoes.tempo_maximo)] * 2
     assert alea == [3.0, 3.0]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="I/O Linux")
+def test_linux_usa_arquivo_anonimo_e_buffer_real_alinhado(tmp_path):
+    bench = diskbench.DiskBench()
+    path = tmp_path / "teste.tmp"
+    tamanho = diskbench.BLOCO_ALEA
+    origem = diskbench._BufferAlinhado(tamanho, tamanho)
+    destino = diskbench._BufferAlinhado(tamanho, tamanho)
+    dados = os.urandom(tamanho)
+    origem.preencher(dados)
+
+    try:
+        assert isinstance(bench._abrir(path), bool)
+        assert not path.exists()
+        assert bench._bloco(origem, tamanho, escrever=True) == tamanho
+        bench._flush()
+        bench._posicionar(0)
+        assert bench._bloco(destino, tamanho, escrever=False) == tamanho
+        assert bytes(destino.memoria) == dados
+    finally:
+        bench._fechar_handle()
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="partições Linux")
+def test_linux_recusa_volume_remoto_e_somente_leitura(tmp_path, monkeypatch):
+    path = str(tmp_path)
+    part = SimpleNamespace(mountpoint=path, device="nas:/share", opts="rw")
+    monkeypatch.setattr(diskbench.psutil, "disk_partitions", lambda: [part])
+    bench = diskbench.DiskBench()
+    assert not bench.iniciar(path)[0]
+    part.device = "/dev/nvme0n1p1"
+    part.opts = "ro,nodev"
+    assert not bench.iniciar(path)[0]
+    assert not list(tmp_path.iterdir())

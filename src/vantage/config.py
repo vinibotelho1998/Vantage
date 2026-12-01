@@ -123,10 +123,9 @@ class Settings:
     overlay_scale: float = 1.0
     overlay_metrics: list[str] = field(default_factory=lambda: list(OVERLAY_DEFAULT))
     """Vem quase completo de proposito: overlay pela metade nao diagnostica nada."""
-    overlay_auto_game: bool = os.name == "nt"
     overlay_refresh_hz: float = 3.0
     """Quantas vezes por segundo os numeros trocam. Alto demais nao da' para ler."""
-    overlay_graph_seconds: int = 45
+    overlay_graph_seconds: int = 15
     """Janela do grafico de FPS. Menos segundos = tracado mais aberto e mais liso."""
     overlay_columns: int = 0
     """0 e 1 sao a coluna unica do arranjo; 2 divide as pecas em dois blocos.
@@ -188,6 +187,12 @@ class Settings:
     """Ao fechar, devolve as telas ao arranjo normal."""
     display_restore_after_game: bool = True
     """Quando um jogo fecha, devolve as telas ao perfil padrao: abriu por onde abriu."""
+    linux_game_display: str = ""
+    """Monitor usado por padrão para jogos abertos pelo Vantage no KDE."""
+    linux_game_display_only: bool = False
+    linux_game_display_mode: list[int | float] = field(default_factory=list)
+    """Resolução e frequência temporárias para a tela de jogo padrão."""
+    linux_game_audio: bool = False
     dashboard_plots: list = field(default_factory=lambda: ["cpu", "gpu", "ram", "vram"])
     """Linhas ligadas no grafico do painel.
 
@@ -318,7 +323,7 @@ class Settings:
         self.overlay_opacity = round(_clamp(_num(self.overlay_opacity, 0.88), 0.3, 1.0), 2)
         self.overlay_scale = round(_clamp(_num(self.overlay_scale, 1.0), 0.7, 2.5), 2)
         self.overlay_refresh_hz = round(_clamp(_num(self.overlay_refresh_hz, 3.0), 1.0, 10.0), 1)
-        self.overlay_graph_seconds = int(_clamp(_num(self.overlay_graph_seconds, 45), 10, 300))
+        self.overlay_graph_seconds = int(_clamp(_num(self.overlay_graph_seconds, 15), 5, 300))
         self.overlay_columns = int(_clamp(_num(self.overlay_columns, 0), 0, 2))
         self.ping_port = int(_clamp(_num(self.ping_port, 53), 1, 65535))
         self.bench_seconds = int(_clamp(_num(self.bench_seconds, 60), 10, 3600))
@@ -357,6 +362,14 @@ class Settings:
         self._sanitize_diskbench()
 
         self.display_confirm_seconds = int(_clamp(_num(self.display_confirm_seconds, 15), 0, 60))
+        self.linux_game_display = (self.linux_game_display.strip()
+                                   if isinstance(self.linux_game_display, str) else "")
+        self.linux_game_display_only = self.linux_game_display_only is True
+        mode = self.linux_game_display_mode
+        if (not self.linux_game_display or not isinstance(mode, list) or len(mode) != 3
+                or any(type(value) not in (int, float) or not 0 < value <= 32768 for value in mode)):
+            self.linux_game_display_mode = []
+        self.linux_game_audio = self.linux_game_audio is True
         self.launch_items = [i for i in
                              (_clean_launch_item(i) for i in _as_list(self.launch_items))
                              if i]
@@ -401,7 +414,7 @@ class Settings:
         marcadas = {str(f) for f in _as_list(self.diskbench_phases)}
         self.diskbench_phases = [k for k, _ in DISKBENCH_PHASES
                                  if k in marcadas] or [k for k, _ in DISKBENCH_PHASES]
-        self.diskbench_drive = str(self.diskbench_drive or "").strip()[:8]
+        self.diskbench_drive = str(self.diskbench_drive or "").strip()[:(8 if os.name == "nt" else 4096)]
 
     @classmethod
     def load(cls) -> Settings:
@@ -494,8 +507,8 @@ def _prioridade_valida(bruto) -> str:
 def _clean_launch_item(raw) -> dict | None:
     """Valida um atalho de jogo vindo do disco.
 
-    `target` diz o que fazer com as telas antes de abrir: vazio nao mexe,
-    `primary:<monitor_id>` troca a primaria, `profile:<nome>` aplica um perfil.
+    `target` vazio segue o padrão da plataforma, `unchanged` mantém as telas,
+    `primary:<monitor_id>` troca a principal e `profile:<nome>` aplica um perfil.
     """
     if not isinstance(raw, dict):
         return None
@@ -503,7 +516,7 @@ def _clean_launch_item(raw) -> dict | None:
     if not path:
         return None
     target = _texto(raw, "target").strip()
-    if target and not target.startswith(("primary:", "profile:")):
+    if target != "unchanged" and not target.startswith(("primary:", "profile:")):
         target = ""
     file = PureWindowsPath(path) if PureWindowsPath(path).drive else Path(path)
     name = _texto(raw, "name").strip() or file.stem

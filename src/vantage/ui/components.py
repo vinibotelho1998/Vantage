@@ -197,22 +197,21 @@ class Card(QFrame):
         root = QVBoxLayout(self)
         root.setContentsMargins(pad, theme.scaled(9 if compact else 11), pad,
                                 theme.scaled(9 if compact else 12))
-        root.setSpacing(theme.scaled(7))
+        root.setSpacing(theme.scaled(10 if not compact else 7))
 
         self.header = QHBoxLayout()
         self.header.setSpacing(theme.scaled(8))
         self._tick = QFrame()
-        self._tick.setFixedSize(theme.scaled(3), theme.scaled(13))
-        self._tick.setStyleSheet(f"background: {color}; border-radius: 1px;")
-        self._title = label(title.upper(), 8, QFont.Weight.Bold, theme.MUTE)
-        self._title.setStyleSheet(
-            f"color: {theme.MUTE}; letter-spacing: 1.1px; background: transparent;")
-        self._hint = elide_label(hint, 8, QFont.Weight.Normal, theme.FAINT)
+        self._tick.setFixedSize(theme.scaled(4), theme.scaled(14))
+        self._tick.setStyleSheet(f"background: {color}; border-radius: 2px;")
+        self._title = elide_label(title, 10, QFont.Weight.Bold, theme.TXT)
+        self._hint = elide_label(hint, 8, QFont.Weight.Normal, theme.MUTE)
         self._hint.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.header.addWidget(self._tick)
-        self.header.addWidget(self._title)
-        self.header.addStretch(1)
-        self.header.addWidget(self._hint)
+        self._hint.setToolTip(hint)
+        self.header.addWidget(self._tick, 0)
+        self.header.addWidget(self._title, 2)
+        self.header.addWidget(self._hint, 1)
+        self._hint.setVisible(bool(hint))
         if title:
             root.addLayout(self.header)
 
@@ -223,12 +222,15 @@ class Card(QFrame):
         self._root = root
 
     def set_hint(self, text: str, color: str | None = None) -> None:
-        self._hint.setText(text)
+        if text != self._hint.text():
+            self._hint.setText(text)
+            self._hint.setToolTip(text)
+            self._hint.setVisible(bool(text))
         if color:
             self._hint.setStyleSheet(f"color: {color}; background: transparent;")
 
     def set_title(self, text: str) -> None:
-        self._title.setText(text.upper())
+        self._title.setText(text)
 
     def add_header_widget(self, widget: QWidget) -> None:
         self.header.addWidget(widget)
@@ -250,12 +252,17 @@ class StatTile(QFrame):
         super().__init__(parent)
         self.setObjectName("Tile")
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(theme.scaled(12), theme.scaled(8), theme.scaled(12),
-                               theme.scaled(9))
-        lay.setSpacing(0)
-        self._caption = elide_label(caption.upper(), 7.5, QFont.Weight.Bold, theme.FAINT)
-        self._caption.setStyleSheet(
-            f"color: {theme.FAINT}; letter-spacing: 1px; background: transparent;")
+        lay.setContentsMargins(theme.scaled(13), theme.scaled(10), theme.scaled(13),
+                               theme.scaled(11))
+        lay.setSpacing(theme.scaled(2))
+        heading = QHBoxLayout()
+        heading.setSpacing(theme.scaled(6))
+        self._marker = QFrame()
+        self._marker.setFixedSize(theme.scaled(6), theme.scaled(6))
+        self._marker.hide()
+        self._caption = elide_label(caption, 8, QFont.Weight.DemiBold, theme.MUTE)
+        heading.addWidget(self._marker)
+        heading.addWidget(self._caption, 1)
         row = QHBoxLayout()
         row.setSpacing(theme.scaled(3))
         row.setContentsMargins(0, 0, 0, 0)
@@ -268,7 +275,7 @@ class StatTile(QFrame):
         # A legenda encolhe antes do numero: "min 58 . med 65 . max 70" cortado
         # em "max 7" mentia, e o numero grande e' o que o tile existe para dar.
         self._sub = elide_label("", 7.5, QFont.Weight.Normal, theme.FAINT)
-        lay.addWidget(self._caption)
+        lay.addLayout(heading)
         lay.addLayout(row)
         lay.addWidget(self._sub)
         self._color = color
@@ -285,7 +292,11 @@ class StatTile(QFrame):
         self._unit.setText(unit)
 
     def set_caption(self, text: str) -> None:
-        self._caption.setText(text.upper())
+        self._caption.setText(text)
+
+    def set_marker(self, color: str) -> None:
+        self._marker.setStyleSheet(f"background: {color}; border-radius: {theme.scaled(3)}px;")
+        self._marker.show()
 
 
 class MetricRow(QWidget):
@@ -399,7 +410,7 @@ class KpiStrip(QWidget):
     """
 
     def __init__(self, specs: list[tuple[str, str, str]], columns: int = 6,
-                 parent: QWidget | None = None) -> None:
+                 parent: QWidget | None = None, *, tile_width: int = _TILE_MIN) -> None:
         super().__init__(parent)
         self._grid = QGridLayout(self)
         self._grid.setContentsMargins(0, 0, 0, 0)
@@ -408,7 +419,8 @@ class KpiStrip(QWidget):
         # dos tiles, o widget nunca encolhe, o resizeEvent nunca ve largura
         # pequena e a quebra jamais acontece. E' o que fazia a faixa transbordar.
         self._grid.setSizeConstraint(QGridLayout.SizeConstraint.SetNoConstraint)
-        self.setMinimumWidth(theme.scaled(_TILE_MIN))
+        self._tile_width = theme.scaled(tile_width)
+        self.setMinimumWidth(self._tile_width)
         self._max_columns = max(1, columns)
         self._columns = 0
         self.tiles: dict[str, StatTile] = {}
@@ -424,7 +436,7 @@ class KpiStrip(QWidget):
         """
         for key, caption, unit in specs:
             tile = StatTile(caption, unit)
-            tile.setMinimumWidth(theme.scaled(_TILE_MIN))
+            tile.setMinimumWidth(self._tile_width)
             self.tiles[key] = tile
             self._order.append((key, tile))
         self._relayout(colunas_equilibradas(len(self._order), self._max_columns))
@@ -464,7 +476,7 @@ class KpiStrip(QWidget):
 
     def _colunas_para(self, largura: int) -> int:
         gap = theme.scaled(theme.GAP)
-        cabem = max(1, (max(1, largura) + gap) // (theme.scaled(_TILE_MIN) + gap))
+        cabem = max(1, (max(1, largura) + gap) // (self._tile_width + gap))
         visiveis = sum(1 for chave, _t in self._order if chave not in self._ocultos)
         return colunas_equilibradas(visiveis, min(self._max_columns, int(cabem)))
 
@@ -490,6 +502,8 @@ class NavButton(QFrame):
         self.key = key
         self.setObjectName("NavButton")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName(text)
         self.setProperty("active", False)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(theme.scaled(12), theme.scaled(8), theme.scaled(10),
@@ -531,6 +545,19 @@ class NavButton(QFrame):
             self.clicked.emit(self.key)
         event.accept()
 
+    def keyPressEvent(self, event) -> None:
+        if _activation_key(event):
+            self.clicked.emit(self.key)
+        else:
+            super().keyPressEvent(event)
+
+
+def _activation_key(event) -> bool:
+    if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        event.accept()
+        return not event.isAutoRepeat()
+    return False
+
 
 class IconButton(QLabel):
     """Botao de icone da barra de titulo e das linhas de acao.
@@ -553,6 +580,8 @@ class IconButton(QLabel):
         self.setFixedSize(theme.scaled(30), theme.scaled(24))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(tooltip)
+        self.setAccessibleName(tooltip or glyph)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._paint(False)
 
     @property
@@ -573,8 +602,9 @@ class IconButton(QLabel):
         else:
             bg = "transparent"
             fg = theme.MUTE
-        self.setStyleSheet(
-            f"color: {fg}; background: {bg}; border-radius: {theme.scaled(5)}px;")
+        border = theme.FPS if self.hasFocus() else "transparent"
+        self.setStyleSheet(f"color: {fg}; background: {bg}; border: 1px solid {border};"
+                           f" border-radius: {theme.scaled(5)}px;")
         self.update()
 
     def paintEvent(self, event) -> None:
@@ -599,6 +629,20 @@ class IconButton(QLabel):
             self.clicked.emit()
         event.accept()
 
+    def focusInEvent(self, event) -> None:
+        self._paint(self._hover)
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        self._paint(self._hover)
+        super().focusOutEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        if _activation_key(event):
+            self.clicked.emit()
+        else:
+            super().keyPressEvent(event)
+
 
 class PillButton(QLabel):
     """Botao secundario em formato de pilula (usado em barras de acao)."""
@@ -613,6 +657,7 @@ class PillButton(QLabel):
         self.setFont(font(8.5, QFont.Weight.DemiBold))
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self._apply(False)
 
@@ -627,13 +672,16 @@ class PillButton(QLabel):
         else:
             bg = theme.rgba(c, 0.22 if hover and self.isEnabled() else 0.12)
             fg = c
+        border = theme.TXT if self.hasFocus() else theme.rgba(c, 0.32)
         self.setStyleSheet(
-            f"color: {fg}; background: {bg}; border: 1px solid {theme.rgba(c, 0.32)};"
-            f" border-radius: {theme.scaled(13)}px;"
+            f"color: {fg}; background: {bg}; border: 1px solid {border};"
+            f" border-radius: {theme.scaled(8)}px;"
             f" padding: {theme.scaled(5)}px {theme.scaled(14)}px;")
 
-    def set_color(self, color: str) -> None:
+    def set_color(self, color: str, *, filled: bool | None = None) -> None:
         self._color = color
+        if filled is not None:
+            self._filled = filled
         self._apply(False)
 
     def changeEvent(self, event) -> None:
@@ -656,6 +704,20 @@ class PillButton(QLabel):
             self.clicked.emit()
         event.accept()
 
+    def focusInEvent(self, event) -> None:
+        self._apply(self.underMouse())
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        self._apply(self.underMouse())
+        super().focusOutEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        if _activation_key(event):
+            self.clicked.emit()
+        else:
+            super().keyPressEvent(event)
+
 
 class LoadDots(QWidget):
     """Indicador discreto de saude de uma fonte de dados."""
@@ -663,7 +725,7 @@ class LoadDots(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._items: list[tuple[str, str]] = []
-        self.setFixedHeight(theme.scaled(14))
+        self.setFixedHeight(theme.scaled(20))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def set_items(self, items: list[tuple[str, str]]) -> None:
@@ -672,19 +734,19 @@ class LoadDots(QWidget):
             self.update()
 
     def sizeHint(self) -> QSize:
-        return QSize(theme.scaled(160), theme.scaled(14))
+        return QSize(theme.scaled(160), theme.scaled(20))
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHints(QPainter.RenderHint.Antialiasing
                          | QPainter.RenderHint.TextAntialiasing)
-        p.setFont(font(7, QFont.Weight.DemiBold))
+        p.setFont(font(8, QFont.Weight.DemiBold))
         x = 0.0
         for text, color in self._items:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(color))
             p.drawEllipse(int(x), int(self.height() / 2 - 3), 6, 6)
-            p.setPen(QColor(theme.FAINT))
+            p.setPen(QColor(theme.MUTE))
             width = p.fontMetrics().horizontalAdvance(text)
             p.drawText(int(x + 10), int(self.height() / 2 + 4), text)
             x += 10 + width + theme.scaled(12)

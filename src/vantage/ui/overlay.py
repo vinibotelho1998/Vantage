@@ -20,7 +20,7 @@ import time
 from datetime import datetime
 
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QFont, QFontMetricsF
+from PySide6.QtGui import QFont, QFontMetricsF, QImage
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -37,8 +37,9 @@ from ..core import units
 if os.name == "nt":
     from ..platform import win
 else:
-    from ..platform import kwin
-from .charts import Sparkline
+    from ..platform import kwin, layershell
+    from . import overlay_ponte
+from .charts import FrametimeGraph
 from .components import dimm_color
 
 _MONO = "Cascadia Mono"
@@ -117,6 +118,10 @@ def _alpha_do_fundo(opacidade: float) -> int:
     possivel.
     """
     return round(max(0.0, min(1.0, opacidade)) * 255)
+
+
+MARGEM_DA_TELA = 0.012
+"""Folga do painel ate a borda, como fracao da altura da tela."""
 
 
 def cabe_na_tela(altura_painel: float, altura_tela: float) -> bool:
@@ -259,18 +264,26 @@ perdendo dado, e nao como a temperatura mudando."""
 class GameOverlay(QWidget):
     """Painel minimo desenhado por cima do jogo."""
 
-    def __init__(self, controller) -> None:
+    def __init__(self, controller, vigia=None, *, previa: bool = False) -> None:
         super().__init__()
         self._ctl = controller
+        self._previa = previa
         # No Plasma/Wayland o titulo e' como o script do KWin acha esta janela.
         self.setWindowTitle(kwin.TITULO if os.name != "nt" else "Vantage")
         self._kwin = None
+        self._ponte = None
+        self._vigia = vigia
+        self._remoto = not previa and os.name != "nt" and self._layer_possivel()
+        """Wayland do Plasma: o painel e' desenhado aqui, fora da tela, e outro processo o
+        mostra numa superficie de layer-shell. E' o unico jeito de ficar acima do jogo."""
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.WindowTransparentForInput)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        if self._remoto:
+            self.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
         self._cels: dict[tuple[str, int], QLabel] = {}
         self._cores: dict[tuple[str, int], str] = {}
         self._dados: dict[str, list[tuple[int, QLabel]]] = {}
@@ -292,6 +305,12 @@ class GameOverlay(QWidget):
             found = QApplication.screenAt(QPoint(*rect_center(rect)))
             if found is not None:
                 return found
+        if self._vigia is not None:
+            telas = {tela.name(): tela for tela in QApplication.screens()}
+            if self._vigia.tela:
+                return telas.get(self._vigia.tela)
+            if self._vigia.principal in telas:
+                return telas[self._vigia.principal]
         return QApplication.primaryScreen()
 
     def _auto_scale(self) -> float:
@@ -369,10 +388,9 @@ class GameOverlay(QWidget):
             lay.addWidget(self._sub)
 
         # Numero sozinho nao mostra queda: o traco e' o que denuncia o engasgo que
-        # ja' passou. Janela curta de proposito: o desenho fica mais liso.
+        # ja' passou. E' o frametime de cada quadro, em linha crua, como no RivaTuner.
         if "graph" in metrics:
-            self._graph = Sparkline(theme.FPS, height=int(46 * scale),
-                                    from_zero=True, line_width=2.4)
+            self._graph = FrametimeGraph(theme.FPS, height=int(64 * scale))
             self._graph.setMinimumWidth(int(230 * scale))
             lay.addWidget(self._graph)
         else:
@@ -570,24 +588,37 @@ class GameOverlay(QWidget):
         self._cores.clear()
         self._dados.clear()
         self._build()
+        if self.isVisible():
+            self._root.show()
         # Pinta antes de posicionar: a grade nova nasce vazia, e sem isto o painel
         # ficaria em branco ate' o proximo tique: um terco de segundo de overlay
         # apagado bem no momento em que ele mudou de forma.
         self._pintar()
-        self.place()
+        if self.isVisible():
+            self.place()
+            self._enviar_quadro()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        hwnd = int(self.winId())
+        if self._previa:
+            return
         if os.name == "nt":
+            hwnd = int(self.winId())
             win.set_clickthrough(hwnd, True)
             win.set_tool_window(hwnd)
+        if self._remoto and not self._iniciar_ponte():
+            self._voltar_para_janela()
+            return
         self.place()
 
     def place(self) -> None:
         self.adjustSize()
+        if self._previa:
+            return
         screen = self._screen()
         if screen is None:
+            if self._ponte is not None:
+                self._ponte.esconder()
             return
         area = screen.geometry()
         if not self._compacto and not cabe_na_tela(self.height(), area.height()):
@@ -597,47 +628,117 @@ class GameOverlay(QWidget):
             self._compacto = True
             self._reconstruir()
             return
-        m = max(8, int(area.height() * 0.012))
+        m = max(8, int(area.height() * MARGEM_DA_TELA))
         w, h = self.width(), self.height()
         vert, _, horiz = self._ctl.settings.overlay_corner.partition("-")
+        if self._ponte is not None:
+            self._ponte.posicionar(screen.name(), f"{vert}-{horiz or 'left'}", m, w, h)
+            return
         x = area.right() - w - m + 1 if horiz == "right" else area.left() + m
         y = area.bottom() - h - m + 1 if vert == "bottom" else area.top() + m
-        if os.name != "nt" and self._prender_no_kwin(int(x), int(y), w, h):
+        if os.name != "nt" and self._prender_no_kwin(int(x), int(y), w, h, vert, horiz):
             return
         self.move(int(x), int(y))
 
-    def _prender_no_kwin(self, x: int, y: int, largura: int, altura: int) -> bool:
-        """Wayland do Plasma: o compositor, e nao o Qt, posiciona e mantem acima."""
+    def _prender_no_kwin(self, x: int, y: int, largura: int, altura: int,
+                         vert: str = "top", horiz: str = "left") -> bool:
+        """Wayland do Plasma: o compositor, e nao o Qt, posiciona e mantem acima.
+
+        O Qt so' sabe a tela primaria dele; quem sabe onde o jogo esta' e' o KWin,
+        entao o canto e a margem vao junto e o script escolhe a tela.
+        """
         if self._kwin is None:
             self._kwin = kwin.Fixador() if kwin.disponivel() else False
-        return bool(self._kwin) and self._kwin.aplicar(x, y, largura, altura)
+        return bool(self._kwin) and self._kwin.aplicar(x, y, largura, altura,
+                                                        f"{vert}-{horiz or 'left'}", MARGEM_DA_TELA)
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
         if self._kwin:
             self._kwin.remover()
+        self._parar_ponte()
+
+    def closeEvent(self, event) -> None:
+        self._parar_ponte()
+        super().closeEvent(event)
+
+    @staticmethod
+    def _layer_possivel() -> bool:
+        if os.environ.get("VANTAGE_OVERLAY_LAYER", "1") == "0":
+            return False
+        return kwin.disponivel() and layershell.disponivel()
+
+    def _iniciar_ponte(self) -> bool:
+        """Sobe o processo que exibe o overlay em Wayland."""
+        if self._ponte is not None:
+            return True
+        ponte = overlay_ponte.PonteLayer()
+        if not ponte.iniciar():
+            return False
+        ponte.caiu.connect(self._ponte_caiu)
+        self._ponte = ponte
+        return True
+
+    def _parar_ponte(self) -> None:
+        ponte, self._ponte = self._ponte, None
+        if ponte is not None:
+            ponte.parar()
+
+    def _ponte_caiu(self) -> None:
+        """O processo do overlay morreu: volta a mostrar o painel como janela comum."""
+        self._parar_ponte()
+        self._voltar_para_janela()
+
+    def _voltar_para_janela(self) -> None:
+        if not self._remoto:
+            return
+        self._remoto = False
+        self.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, False)
+        if self.isVisible():
+            self.hide()
+            self.show()
 
     def refresh(self) -> None:
+        # Mudanças de tela e de escala entram antes do limite de atualização dos números.
+        if self._screen_key() != self._built_for:
+            self.rebuild()
+            return
         cfg = self._ctl.settings
         # O controlador chama a 8 Hz para o overlay acompanhar o mouse e o topmost,
         # mas numero trocando nessa velocidade nao da' para ler. O texto anda no
         # ritmo escolhido nas configuracoes.
         agora = time.monotonic()
         if agora - self._painted < 1.0 / max(1.0, cfg.overlay_refresh_hz):
+            # Os numeros esperam, mas o grafico nao: a 3 Hz ele rolava aos saltos e
+            # parecia correr; a cada tique ele anda por pixels e da' para ler o ritmo.
+            if self._graph is not None:
+                self._graph.set_values(self._frametimes_do_grafico(cfg))
+                self._enviar_quadro()
             return
         self._painted = agora
 
         self._pintar()
-        # Jogo mudou de monitor: refaz na escala da tela nova antes de reposicionar.
-        if self._screen_key() != self._built_for:
-            self.rebuild()
-            return
         self.place()
+        self._enviar_quadro()
+
+    def _enviar_quadro(self) -> None:
+        """Remoto: o que o painel acabou de desenhar vai para o processo que o exibe."""
+        if self._ponte is None or (tela := self._screen()) is None:
+            return
+        escala = tela.devicePixelRatio()
+        imagem = QImage(round(self.width() * escala), round(self.height() * escala),
+                        QImage.Format.Format_ARGB32_Premultiplied)
+        if imagem.isNull():
+            return
+        imagem.setDevicePixelRatio(escala)
+        imagem.fill(Qt.GlobalColor.transparent)
+        self.render(imagem)
+        self._ponte.quadro(imagem)
 
     def _pintar(self) -> None:
         cfg = self._ctl.settings
         metrics = self._metricas()
-        stream = self._ctl.active_stream()
+        stream = getattr(self._ctl, "overlay_stream", self._ctl.active_stream)()
         d = self._ctl.last_data() or {}
         g = d.get("gpu") or {}
 
@@ -648,17 +749,23 @@ class GameOverlay(QWidget):
         self._aplicar_grade()
 
         if self._graph is not None:
-            # Menos segundos na tela = cada ponto mais largo = tracado mais liso.
-            valores = self._ctl.history.values("fps")
-            passo = max(0.05, float(cfg.update_interval))
-            self._graph.set_values(valores[-max(8, int(cfg.overlay_graph_seconds / passo)):])
+            self._graph.set_values(self._frametimes_do_grafico(cfg))
+
+    def _frametimes_do_grafico(self, cfg) -> list[float]:
+        """Cada quadro da janela escolhida; sem o motor de quadros, o FPS medido vira ms."""
+        recentes = getattr(self._ctl, "overlay_frametimes", None)
+        if recentes is not None:
+            return recentes(float(cfg.overlay_graph_seconds))
+        passo = max(0.05, float(cfg.update_interval))
+        fps = self._ctl.history.values("fps")[-max(8, int(cfg.overlay_graph_seconds / passo)):]
+        return [1000.0 / v for v in fps if v and v > 0]
 
     def _screen_key(self) -> tuple:
         screen = self._screen()
         if screen is None:
             return ()
         return (screen.name(), int(screen.logicalDotsPerInch()),
-                screen.geometry().width(), screen.geometry().height())
+                screen.geometry().width(), screen.geometry().height(), screen.devicePixelRatio())
 
     def _pintar_veredito(self, stream, metrics: set[str]) -> None:
         if stream is None:

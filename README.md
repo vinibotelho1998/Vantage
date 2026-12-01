@@ -1,6 +1,6 @@
 # Vantage
 
-Monitor de hardware e desempenho em jogos para Windows e Linux. O painel reúne CPU, GPU, memória, disco, rede, sensores e processos. No Windows, também mede FPS e frametimes por jogo.
+Monitor de hardware e desempenho em jogos para Windows e Linux. O painel reúne CPU, GPU, memória, disco, rede, sensores e processos. Também mede FPS e frametimes por jogo, pelo PresentMon no Windows e por um layer Vulkan no Linux.
 
 [![Build](https://github.com/vinibotelho1998/Vantage/actions/workflows/release.yml/badge.svg)](https://github.com/vinibotelho1998/Vantage/actions/workflows/release.yml)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
@@ -35,21 +35,47 @@ python3 -m venv .venv
 
 Nas próximas aberturas, use `./Vantage.sh`. O lançador usa o ambiente local `.venv`.
 
-O painel Qt reúne CPU, GPU, memória, armazenamento, rede e processos. A aba Sensores
-lê o hwmon e permite exportar CSV. A GPU usa DRM/sysfs quando o driver expõe a
-telemetria (por exemplo, AMDGPU) ou NVML no driver NVIDIA. As telas vêm do compositor
-e as configurações de monitor são abertas no painel do sistema. A aba Controle lista
-joysticks publicados pelo kernel. Na aba Jogos, use **Procurar jogos** para encontrar
-as bibliotecas Steam ou escolha um executável Linux. Big Picture usa o cliente Steam.
-O painel flutuante de sensores pode ser ativado manualmente. O compositor define seu posicionamento.
-As configurações e relatórios ficam em `$XDG_DATA_HOME/Vantage` (por padrão
-`~/.local/share/Vantage`). Os atalhos de teclado atuam com o aplicativo em foco.
+O painel Qt reúne CPU, GPU, memória, armazenamento, rede e processos. Em Linux,
+ele usa a telemetria disponível em hwmon, RAPL, DRM/sysfs e NVML. Você pode acompanhar
+sensores como potência do processador, hotspot e temperatura da VRAM, uso de VRAM do
+jogo e pressão de recursos (PSI). A aba **Sensores** permite fixar medições e exportar CSV.
 
-Nesta versão Linux, a captura de FPS e de frametimes por jogo, os benchmarks
-de quadros e disco, a limpeza de memória, os perfis automáticos de monitor e o
-modo mouse pelo controle continuam exclusivos do backend Windows. Os recursos
-PresentMon, ETW, XInput e LibreHardwareMonitor descritos abaixo são da versão Windows.
-A detecção de tela cheia e o overlay automático por jogo também dependem do Windows.
+Na aba **Controle**, selecione um controle USB ou Bluetooth para testar botões e
+eixos. Na aba **Jogos**, procure nas bibliotecas Steam ou adicione um executável
+Linux. A biblioteca mostra o estado da partida, a tela selecionada e o áudio HDMI.
+Big Picture usa o cliente Steam. As configurações e relatórios ficam em
+`$XDG_DATA_HOME/Vantage` (por padrão `~/.local/share/Vantage`).
+
+No KDE Plasma com Wayland e KScreen, a aba **Telas** mostra os monitores conectados
+e permite ajustar disposição, tela principal, resolução, frequência, escala e
+orientação. Em **Tela para jogar**, você pode guardar um modo temporário que o
+KDE anuncie para aquela tela, como 3840 × 2160 a 120 Hz. Ao iniciar pelo Vantage,
+ele liga a TV se necessário, move a janela reconhecida do jogo pelo KWin e restaura
+a disposição anterior ao fim da sessão. **Usar só a tela de jogo** desativa os
+demais monitores durante a partida. **Voltar para a mesa** e **Super + Ctrl + Shift + T**
+restauram o arranjo antes de fechar o jogo. O Vantage tenta recuperar o mesmo
+arranjo quando reabre após uma interrupção.
+
+**Enviar só o áudio do jogo à TV (HDMI)** encaminha a sessão à saída identificada
+pelo PipeWire e recupera o encaminhamento quando o HDMI recria a saída.
+
+O benchmark de disco mede leitura e escrita sequencial e aleatória em partições
+locais graváveis. Usa um arquivo temporário e indica quando o sistema de arquivos
+exige medir com cache. Limpeza de memória, perfis de monitor e modo mouse pelo
+controle usam o backend Windows, assim como ETW, XInput e LibreHardwareMonitor.
+
+O FPS e os frametimes por jogo vêm de um layer Vulkan do próprio Vantage, em
+`src/vantage/native/`. Na primeira abertura ele é compilado (precisa de `cc`) e
+registrado em `$XDG_DATA_HOME/vulkan/implicit_layer.d`. O layer só grava enquanto o
+Vantage está aberto e vale para jogos abertos depois dele, então um jogo que já estava
+rodando precisa ser reiniciado. Cobre Vulkan, Proton e DXVK; jogo OpenGL nativo não
+aparece na captura de FPS. `DISABLE_VANTAGE_LAYER=1` desliga o layer para um processo.
+No Plasma (Wayland), o overlay acompanha somente o jogo em foco, inclusive quando
+ele muda de tela ou escala. Trocar para outro aplicativo oculta o overlay.
+O `layer-shell-qt` permite desenhar o overlay por cima de jogos em tela cheia.
+`VANTAGE_OVERLAY_LAYER=0` usa a janela comum.
+O benchmark e o histórico de sessões usam os quadros Vulkan para calcular FPS,
+1% low e frametimes. A exibição depende da captura disponível para cada jogo.
 
 Para testar a interface com configurações temporárias e sensores reais:
 

@@ -1,8 +1,6 @@
 """Tela de benchmark: captura uma corrida, resume e exporta."""
 from __future__ import annotations
 
-import os
-
 from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
@@ -174,8 +172,6 @@ class BenchmarkView(View):
         bar.addWidget(self.run_btn)
         self.dur_btn = PillButton(f"Duração: {self.cfg.bench_seconds}s", theme.MUTE)
         self.dur_btn.clicked.connect(self._pick_duration)
-        self.run_btn.setVisible(os.name == "nt")
-        self.dur_btn.setVisible(os.name == "nt")
         bar.addWidget(self.dur_btn)
         self.export_btn = PillButton("Exportar CSV", theme.MUTE)
         self.export_btn.clicked.connect(self._export)
@@ -252,7 +248,7 @@ class BenchmarkView(View):
         bottom.setSpacing(theme.scaled(theme.GAP))
         card_res = Card("Resultado", theme.FPS)
         self.result_rows = MetricList([
-            ("game", "Jogo"), ("frames", "Frames"), ("duration", "Duração"),
+            ("game", "Jogo"), ("source", "Captura"), ("frames", "Frames"), ("duration", "Duração"),
             ("min", "FPS mínimo"), ("max", "FPS máximo"), ("p1", "Percentil 1"),
             ("ftmax", "Frametime máx"), ("hitches", "Engasgos"),
             ("consistency", "Consistência"), ("bottleneck", "Gargalo"),
@@ -333,9 +329,7 @@ class BenchmarkView(View):
         self.btn_del_sessao.setVisible(not vazio)
         self.btn_del_todas.setVisible(not vazio)
         self.btn_exp_todas.setVisible(not vazio)
-        if vazio and os.name != "nt":
-            self.aviso_sessao.setText("O histórico pode ser consultado aqui. A captura de quadros está disponível no Windows.")
-        elif vazio:
+        if vazio:
             self.aviso_sessao.setText("Abra um jogo pela aba Jogos com "
                                       "“gravar métricas da partida” ligado.")
         else:
@@ -395,7 +389,7 @@ class BenchmarkView(View):
         """
         for chave in ("avg", "low1", "ft", "stutter", "smooth"):
             self.kpi.set(chave, units.DASH, theme.FAINT)
-        for chave in ("game", "frames", "duration", "min", "max", "p1",
+        for chave in ("game", "source", "frames", "duration", "min", "max", "p1",
                       "ftmax", "hitches", "consistency", "bottleneck"):
             self.result_rows.set(chave, units.DASH, theme.FAINT)
         for chave in ("cpu", "cpu_temp", "cpu_watts", "gpu", "gpu_temp",
@@ -574,7 +568,7 @@ class BenchmarkView(View):
         else:
             self.run_btn.setText("Iniciar benchmark")
             self.run_btn.set_color(theme.accent_color(self.cfg.accent))
-            stream = self.app.active_stream()
+            stream = self.app.benchmark_target()
             self.target.update_badge(stream.app if stream else "nenhum jogo",
                                      theme.FPS if stream else theme.FAINT)
             if not self.app.benchmark_last():
@@ -604,6 +598,7 @@ class BenchmarkView(View):
         self.hist.set_data(centers, counts)
 
         self.result_rows.set("game", result.get("game", "—"))
+        self.result_rows.set("source", result.get("source") or units.DASH)
         self.result_rows.set("frames", str(m.frames))
         self.result_rows.set("duration", units.duration(m.duration))
         self.result_rows.set("min", units.integer(m.fps_min), theme.fps_color(m.fps_min))
@@ -686,12 +681,18 @@ def _texto_relatorio(result: dict) -> str:
     """
     m = result["metrics"]
     sistema = result.get("system") or {}
+    fonte = result.get("source")
+    descartados = f"{m.dropped_pct:.2f}%" if m.dropped_pct is not None else units.DASH
     linhas = [
         "Vantage: relatório de benchmark",
         f"  jogo: {result.get('game') or '—'}",
     ]
     if result.get("quando"):
         linhas.append(f"  quando: {result['quando']}")
+    if fonte:
+        linhas.append(_linha("Captura", fonte))
+    if fonte == "Vulkan":
+        descartados = "indisponível nesta captura"
     linhas += [
         "",
         "DESEMPENHO",
@@ -708,11 +709,13 @@ def _texto_relatorio(result: dict) -> str:
         _linha("desvio padrão", units.ms(m.ft_std, 2)),
         _linha("stutter", f"{m.stutter_pct:.2f}%"),
         _linha("engasgos (>50 ms)", f"{m.hitches}"),
-        _linha("quadros descartados", f"{m.dropped_pct:.2f}%"),
+        _linha("quadros descartados", descartados),
         _linha("consistência", f"{m.consistency:.0f}%" if m.consistency is not None else "—"),
         _linha("fluidez", f"{m.smoothness:.0f}/100" if m.smoothness is not None else "—"),
         _linha("gargalo", m.bottleneck),
     ]
+    if fonte == "Vulkan":
+        linhas.append(_linha("latência", "indisponível nesta captura"))
     if sistema:
         linhas += ["", "SISTEMA NO PERÍODO (média / máximo)"]
         rotulos = {

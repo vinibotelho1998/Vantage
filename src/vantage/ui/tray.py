@@ -51,7 +51,7 @@ class Tray:
         for key, text in _VIEWS:
             views.addAction(text, lambda k=key: self._ctl.show_view(k))
         menu.addSeparator()
-        self._overlay_action = QAction("Overlay no jogo" if os.name == "nt" else "Painel flutuante", menu, checkable=True)
+        self._overlay_action = QAction("Overlay no jogo", menu, checkable=True)
         self._overlay_action.setChecked(self._ctl.settings.overlay_enabled)
         self._overlay_action.triggered.connect(lambda _v: self._ctl.toggle_overlay())
         menu.addAction(self._overlay_action)

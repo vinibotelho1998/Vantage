@@ -317,3 +317,10 @@ def test_settings_legivel_nao_gera_copia(tmp_path, monkeypatch):
     Settings().save()
     Settings.load().save()
     assert not list(tmp_path.glob("settings.json.ilegivel-*"))
+
+
+def test_grafico_do_overlay_comeca_em_15_segundos():
+    assert Settings().overlay_graph_seconds == 15
+    assert Settings.from_dict({"overlay_graph_seconds": 5}).overlay_graph_seconds == 5
+    assert Settings.from_dict({"overlay_graph_seconds": 2}).overlay_graph_seconds == 5
+    assert Settings.from_dict({"overlay_graph_seconds": "lixo"}).overlay_graph_seconds == 15

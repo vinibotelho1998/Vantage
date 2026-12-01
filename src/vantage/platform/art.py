@@ -48,9 +48,7 @@ pontas; o hero e' largo demais e viraria uma tira do meio da imagem.
 def _steam_root() -> Path | None:
     """Onde o Steam esta' instalado, segundo o proprio Steam."""
     if os.name != "nt":
-        return next((p for p in (Path.home() / ".steam/steam", Path.home() / ".local/share/Steam",
-                                 Path.home() / ".var/app/com.valvesoftware.Steam/data/Steam")
-                     if (p / "steamapps").is_dir()), None)
+        return next((root for root in _linux_steam_candidates() if (root / "steamapps").is_dir()), None)
     import winreg
 
     for hive, chave in ((winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam"),
@@ -68,6 +66,23 @@ def _steam_root() -> Path | None:
             continue
     padrao = Path(r"C:\Program Files (x86)\Steam")
     return padrao if padrao.is_dir() else None
+
+
+def _linux_steam_candidates() -> tuple[Path, ...]:
+    home = Path.home()
+    return (home / ".steam/steam", Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share") / "Steam",
+            home / ".var/app/com.valvesoftware.Steam/data/Steam")
+
+
+def _steam_roots() -> list[Path]:
+    first = _steam_root()
+    if os.name == "nt":
+        return [first] if first is not None else []
+    roots = [first] if first is not None else []
+    for root in _linux_steam_candidates():
+        if (root / "steamapps").is_dir() and all(root.resolve() != other.resolve() for other in roots):
+            roots.append(root)
+    return roots
 
 
 def _steam_libraries(root: Path) -> list[Path]:
@@ -340,6 +355,19 @@ def icon_png(caminho: Path) -> Path | None:
     return None
 
 
+def _local_steam_art(caminho: Path) -> Path | None:
+    for root in _steam_roots():
+        try:
+            appid = _appid(caminho, root)
+            if appid:
+                arte = _steam_art(appid, root)
+                if arte is not None:
+                    return arte
+        except OSError:
+            continue
+    return None
+
+
 def artwork_path(item: dict) -> Path | None:
     """Melhor capa disponivel para um atalho, ou None se nao houver nenhuma."""
     escolhida = str(item.get("image", "")).strip()
@@ -349,16 +377,9 @@ def artwork_path(item: dict) -> Path | None:
             return alvo
 
     caminho = Path(str(item.get("path", "")))
-    root = _steam_root()
-    if root is not None:
-        try:
-            appid = _appid(caminho, root)
-        except OSError:
-            appid = ""
-        if appid:
-            arte = _steam_art(appid, root)
-            if arte is not None:
-                return arte
+    arte = _local_steam_art(caminho)
+    if arte is not None:
+        return arte
 
     # O .url nao tem icone proprio, mas aponta para um: e' o que o Windows
     # desenha na area de trabalho, entao e' o que o usuario reconhece.
@@ -420,13 +441,8 @@ def origin(item: dict) -> str:
     if escolhida and Path(escolhida).is_file():
         return "escolhida"
     caminho = Path(str(item.get("path", "")))
-    root = _steam_root()
-    if root is not None:
-        try:
-            if _appid(caminho, root) and _steam_art(_appid(caminho, root), root):
-                return "steam"
-        except OSError:
-            pass
+    if _local_steam_art(caminho) is not None:
+        return "steam"
     return "icone" if artwork_path(item) is not None else "nenhuma"
 
 

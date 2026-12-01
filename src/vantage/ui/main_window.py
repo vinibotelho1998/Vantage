@@ -21,7 +21,7 @@ from .. import __version__, log, paths, theme
 from ..core import units
 if os.name == "nt":
     from ..platform import win as winapi
-from .components import IconButton, LoadDots, NavButton, PillButton, label
+from .components import IconButton, LoadDots, NavButton, PillButton, elide_label, label
 from .views.base import View
 from .views.benchmark import BenchmarkView
 from .views.cpu import CpuView
@@ -51,9 +51,9 @@ NAV_OCULTAS = ()
 """Telas construidas mas fora da navegacao. Nenhuma hoje."""
 
 NAV_GRUPOS = (
-    ("Monitor", ("dashboard", "cpu", "gpu", "memory", "network", "sensors", "processes")),
-    ("Jogo", ("benchmark", "launcher")),
-    ("Máquina", ("displays", "gamepad")),
+    ("Sistema", ("dashboard", "cpu", "gpu", "memory", "network", "sensors", "processes")),
+    ("Jogos", ("benchmark", "launcher")),
+    ("Dispositivos", ("displays", "gamepad")),
 )
 """Como a barra lateral agrupa as telas.
 
@@ -74,34 +74,33 @@ class TitleBar(QWidget):
         super().__init__(window)
         self._win = window
         self.setObjectName("TitleBar")
-        self.setFixedHeight(theme.scaled(44))
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFixedHeight(theme.scaled(70))
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(theme.scaled(16), 0, theme.scaled(8), 0)
+        lay.setContentsMargins(theme.scaled(21), 0, theme.scaled(14), 0)
         lay.setSpacing(theme.scaled(10))
 
         col = QVBoxLayout()
-        col.setSpacing(0)
-        self.title = label("Painel", 12, QFont.Weight.DemiBold, theme.TXT)
-        self.subtitle = label("", 7.5, QFont.Weight.Normal, theme.FAINT)
+        col.setSpacing(theme.scaled(1))
+        col.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        self.title = elide_label("Painel", 18, QFont.Weight.Bold, theme.TXT)
+        self.subtitle = elide_label("", 8.5, QFont.Weight.Normal, theme.MUTE)
         col.addWidget(self.title)
         col.addWidget(self.subtitle)
-        lay.addLayout(col)
-        lay.addStretch(1)
+        lay.addLayout(col, 1)
 
         self.chips = LoadDots()
-        self.chips.setFixedWidth(theme.scaled(330))
+        self.chips.setFixedWidth(theme.scaled(255))
         lay.addWidget(self.chips)
-        # Em janela estreita esses 330 px fixos empurram titulo e relogio um por
-        # cima do outro. Some antes disso acontecer, ver resizeEvent.
-        self._chips_min = theme.scaled(980)
+        self._show_load = False
 
-        self.clock = label("", 9, QFont.Weight.DemiBold, theme.MUTE, theme.FONT_DISPLAY)
+        self.clock = label("", 9, QFont.Weight.DemiBold, theme.MUTE, theme.FONT_MONO)
         lay.addWidget(self.clock)
-        lay.addSpacing(theme.scaled(8))
+        lay.addSpacing(theme.scaled(4))
 
         # Glifo nao dizia nem o que era nem se estava ligado. Texto com estado
         # resolve os dois de uma vez.
-        self.btn_overlay = PillButton("OVERLAY", theme.MUTE)
+        self.btn_overlay = PillButton("Overlay", theme.MUTE)
         self.btn_overlay.setToolTip("Liga e desliga o overlay no jogo (Ctrl+Alt+O)")
         self.btn_overlay.clicked.connect(window.app.toggle_overlay)
         self.btn_settings = IconButton(tooltip="Configurações", icon="settings")
@@ -120,13 +119,22 @@ class TitleBar(QWidget):
 
     def sync_overlay_button(self) -> None:
         ligado = bool(self._win.app.settings.overlay_enabled)
-        self.btn_overlay.setText("OVERLAY ON" if ligado else "OVERLAY OFF")
+        self.btn_overlay.setText("Overlay ligado" if ligado else "Overlay desligado")
         self.btn_overlay.set_color(theme.OK if ligado else theme.MUTE)
 
+    def set_view(self, view: View) -> None:
+        self.title.setText(view.title)
+        self.subtitle.setText(view.subtitle)
+        self.subtitle.setVisible(bool(view.subtitle))
+        self._show_load = view.key != "dashboard"
+        self._fit_data()
+
+    def _fit_data(self) -> None:
+        self.chips.setVisible(self._show_load and self.width() >= theme.scaled(1130))
+        self.clock.setVisible(self.width() >= theme.scaled(575))
+
     def resizeEvent(self, event) -> None:
-        self.chips.setVisible(self.width() >= self._chips_min)
-        self.clock.setVisible(self.width() >= theme.scaled(620))
-        self.subtitle.setVisible(self.height() >= theme.scaled(40))
+        self._fit_data()
         super().resizeEvent(event)
 
     def mousePressEvent(self, event) -> None:
@@ -147,38 +155,39 @@ class Sidebar(QWidget):
         super().__init__(window)
         self._win = window
         self.setObjectName("Sidebar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         # Em DPI alto, nome e versão podem exigir mais que a largura usual.
         # A coluna acompanha o tamanho natural desses rótulos sem tomar a
         # folga do conteúdo principal.
         self.setMinimumWidth(theme.scaled(190))
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(theme.scaled(10), theme.scaled(16), theme.scaled(10),
-                               theme.scaled(12))
+        lay.setContentsMargins(theme.scaled(11), theme.scaled(18), theme.scaled(11),
+                               theme.scaled(14))
         lay.setSpacing(theme.scaled(3))
 
         brand = QHBoxLayout()
-        brand.setContentsMargins(theme.scaled(4), 0, 0, theme.scaled(14))
-        brand.setSpacing(theme.scaled(5))
+        brand.setContentsMargins(theme.scaled(4), 0, 0, theme.scaled(5))
+        brand.setSpacing(theme.scaled(7))
         # O mesmo icone da barra de tarefas, para a janela e o atalho se
         # reconhecerem como a mesma coisa.
-        marca = _icone_do_app(theme.scaled(22))
+        marca = _icone_do_app(theme.scaled(25))
         if marca is not None:
             brand.addWidget(marca)
-        self._brand = label("Vantage", 15, QFont.Weight.Black, theme.accent_color(
-            window.app.settings.accent))
+        self._brand = label("Vantage", 16, QFont.Weight.Bold, theme.TXT)
         brand.addWidget(self._brand)
         # Ao lado do nome, e nao no rodape: no pe' da barra ela ficava abaixo da
         # lista inteira de telas, e um print de qualquer tela ja' tem que dizer
         # qual versao esta' rodando. MUTE e nao FAINT: o cinza do rodape fica em
         # 3.5:1 sobre a barra e, em 8 pt, passa batido.
-        self.versao = label(f"v{__version__}", 8, color=theme.MUTE)
+        self.versao = label(f"v{__version__}", 7.5, color=theme.MUTE)
         # Alinhar pelo pe' deixaria o numero abaixo da linha de base do nome.
         self.versao.setContentsMargins(0, 0, 0, max(
             0, self._brand.fontMetrics().descent() - self.versao.fontMetrics().descent()))
         brand.addWidget(self.versao, 0, Qt.AlignmentFlag.AlignBottom)
         brand.addStretch(1)
         lay.addLayout(brand)
+        lay.addSpacing(theme.scaled(7))
         self._brand_row = brand
         self._fit_brand()
 
@@ -193,10 +202,10 @@ class Sidebar(QWidget):
             if not chaves:
                 continue
             if titulo:
-                rotulo = label(titulo.upper(), 7, QFont.Weight.Bold, theme.FAINT)
+                rotulo = label(titulo.upper(), 7.5, QFont.Weight.Bold, theme.FAINT)
                 rotulo.setStyleSheet(
                     f"color: {theme.FAINT}; letter-spacing: 1.2px; background: transparent;")
-                rotulo.setContentsMargins(theme.scaled(12), theme.scaled(10 if indice else 0),
+                rotulo.setContentsMargins(theme.scaled(12), theme.scaled(9 if indice else 0),
                                           0, theme.scaled(3))
                 lay.addWidget(rotulo)
             for key in chaves:
@@ -213,8 +222,9 @@ class Sidebar(QWidget):
         # cara de sempre e simplesmente sem numero nenhum, e nao ha' onde
         # perguntar por que. Sao dois estados: olha-se uma vez, na hora em que
         # algo quebrou, que e' exatamente quando faltava.
-        self.saude = label("", 7.5, color=theme.FAINT)
+        self.saude = label("", 8, color=theme.MUTE)
         self.saude.setWordWrap(True)
+        self.saude.setContentsMargins(theme.scaled(6), theme.scaled(7), theme.scaled(5), 0)
         lay.addWidget(self.saude)
 
     def _fit_brand(self) -> None:
@@ -260,16 +270,18 @@ class Sidebar(QWidget):
         self.saude.setText("\n".join(partes))
         # Vermelho so' quando ha' o que consertar; sensor de pe' e captura
         # esperando jogo sao o estado normal e nao devem chamar atencao.
-        ruim = not sensores_ok or (os.name == "nt" and not capturando)
+        falha = captura.casefold()
+        captura_falhou = any(termo in falha for termo in
+                             ("erro", "falha", "indispon", "não ", "nao ", "recus"))
+        ruim = not sensores_ok or captura_falhou
         self.saude.setStyleSheet(
-            f"color: {theme.BAD if ruim else theme.FAINT}; background: transparent;")
+            f"color: {theme.BAD if ruim else theme.MUTE}; background: transparent;")
         self.saude.setToolTip(erro if not sensores_ok else
                               "Sensores lendo normalmente." if capturando else
                               "A captura de quadros nao esta' ativa.")
 
     def set_active(self, key: str) -> None:
         accent = theme.accent_color(self._win.app.settings.accent)
-        self._brand.setStyleSheet(f"color: {accent}; background: transparent;")
         for btn_key, btn in self.buttons.items():
             btn.set_active(btn_key == key, accent)
 
@@ -327,7 +339,7 @@ class MainWindow(QWidget):
         self.setWindowTitle(f"Vantage {__version__}")
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setMinimumSize(theme.scaled(980), theme.scaled(620))
+        self.setMinimumSize(theme.scaled(920), theme.scaled(610))
         self.setMouseTracking(True)
 
         outer = QVBoxLayout(self)
@@ -351,8 +363,8 @@ class MainWindow(QWidget):
         content = QWidget()
         content.setObjectName("Content")
         content_lay = QVBoxLayout(content)
-        content_lay.setContentsMargins(theme.scaled(16), theme.scaled(4),
-                                       theme.scaled(16), theme.scaled(14))
+        content_lay.setContentsMargins(theme.scaled(21), theme.scaled(16),
+                                       theme.scaled(17), theme.scaled(16))
         self.stack = QStackedWidget()
         content_lay.addWidget(self.stack)
         right.addWidget(content, 1)
@@ -388,8 +400,7 @@ class MainWindow(QWidget):
         self._current = key
         self.stack.setCurrentWidget(view)
         self.sidebar.set_active(key)
-        self.titlebar.title.setText(view.title)
-        self.titlebar.subtitle.setText(view.subtitle)
+        self.titlebar.set_view(view)
         view.on_settings_changed()
         view.on_activate()
         data = self.app.last_data()
@@ -419,13 +430,9 @@ class MainWindow(QWidget):
     def _update_chips(self, d: dict) -> None:
         gpu = d.get("gpu") or {}
         items = [
-            (f"CPU {d.get('cpu_pct', 0):.0f}%", theme.load_color(d.get("cpu_pct"))),
-            (f"{units.temp(d.get('cpu_temp'))}", theme.temp_color(d.get("cpu_temp"))),
-            # Sem sensor de carga o chip mostra travessao: formatar o None
-            # estourava, e "GPU 0%" seria uma medida que ninguem fez.
+            (f"CPU {units.percent(d.get('cpu_pct'))}", theme.load_color(d.get("cpu_pct"))),
             (f"GPU {units.percent(gpu.get('usage'))}", theme.load_color(gpu.get("usage"))),
-            (f"{units.temp(gpu.get('temp'))}", theme.temp_color(gpu.get("temp"))),
-            (f"RAM {d.get('ram_pct', 0):.0f}%", theme.load_color(d.get("ram_pct"))),
+            (f"RAM {units.percent(d.get('ram_pct'))}", theme.load_color(d.get("ram_pct"))),
         ]
         self.titlebar.chips.set_items(items)
 
@@ -470,20 +477,27 @@ class MainWindow(QWidget):
         target = (not self._maximized) if force is None else force
         if target == self._maximized:
             return
-        layout = self.layout()
+        if os.name != "nt":
+            state = self.windowState()
+            flag = Qt.WindowState.WindowMaximized
+            if target:
+                self._normal_geometry = self.geometry()
+            self.setWindowState(state | flag if target else state & ~flag)
+            return
         if target:
             self._normal_geometry = self.geometry()
             screen = self.screen() or QApplication.primaryScreen()
             if screen is None:
                 return
-            layout.setContentsMargins(0, 0, 0, 0)
-            self._root.setObjectName("RootMax")
             self.setGeometry(screen.availableGeometry())
-        else:
-            layout.setContentsMargins(_EDGE, _EDGE, _EDGE, _EDGE)
-            self._root.setObjectName("Root")
-            if self._normal_geometry is not None:
-                self.setGeometry(self._normal_geometry)
+        elif self._normal_geometry is not None:
+            self.setGeometry(self._normal_geometry)
+        self._set_maximized_frame(target)
+
+    def _set_maximized_frame(self, target: bool) -> None:
+        edge = 0 if target else _EDGE
+        self.layout().setContentsMargins(edge, edge, edge, edge)
+        self._root.setObjectName("RootMax" if target else "Root")
         self._root.style().unpolish(self._root)
         self._root.style().polish(self._root)
         self._maximized = target
@@ -496,8 +510,13 @@ class MainWindow(QWidget):
             winapi.allow_drops_from_explorer(int(self.winId()))
 
     def changeEvent(self, event) -> None:
-        if event.type() == QEvent.Type.WindowStateChange:
-            if self.windowState() & Qt.WindowState.WindowMaximized:
+        if event.type() == QEvent.Type.WindowStateChange and hasattr(self, "titlebar"):
+            native_maximized = bool(self.windowState() & Qt.WindowState.WindowMaximized)
+            if os.name != "nt" and native_maximized != self._maximized:
+                if native_maximized and self.normalGeometry().isValid():
+                    self._normal_geometry = self.normalGeometry()
+                self._set_maximized_frame(native_maximized)
+            elif os.name == "nt" and native_maximized:
                 self.setWindowState(Qt.WindowState.WindowNoState)
                 self.toggle_maximized(True)
         super().changeEvent(event)

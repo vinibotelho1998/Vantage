@@ -537,3 +537,26 @@ def test_placa_com_total_de_vram_e_sem_o_uso_nao_derruba_o_overlay():
 
     assert "GB" not in _texto(painel, "vram", ov.CARGA)
     assert "GB" in _texto(painel, "ram", ov.CARGA)
+
+
+def test_grafico_anda_a_cada_tique_mesmo_com_os_numeros_esperando():
+    """Os numeros trocam a 3 Hz, mas o grafico rola a cada chamada: nao pode andar aos saltos."""
+    from vantage.ui.charts import FrametimeGraph
+
+    ctl_dados = _snapshot()
+    painel = _montar(ctl_dados, _Stream())
+    chamadas = []
+
+    def frametimes(segundos):
+        chamadas.append(segundos)
+        return [8.0] * len(chamadas) * 40
+
+    painel._ctl.overlay_frametimes = frametimes
+    assert isinstance(painel._graph, FrametimeGraph)
+    painel._painted = 0.0
+    painel.refresh()                                           # tique dos numeros
+    visto = len(painel._graph._ms)
+    painel.refresh()                                           # numeros esperando: so' o grafico anda
+    painel.refresh()
+    assert len(chamadas) == 3 and len(painel._graph._ms) > visto
+    assert chamadas[0] == float(painel._ctl.settings.overlay_graph_seconds)

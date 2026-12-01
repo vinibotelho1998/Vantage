@@ -68,12 +68,14 @@ class GpuView(View):
         card_vram.add(self.vram_bar)
         self.vram_rows = MetricList([
             ("used", "Em uso"), ("free", "Livre"), ("ctrl", "Controlador"),
-            ("temp", "Temp VRAM"), ("clock", "Clock"),
+            ("temp", "Temp VRAM"), ("clock", "Clock"), ("gtt", "Memória GTT"),
         ])
         # A faixa geral do app comeca a avisar em 65 graus, e GDDR parada vive
         # nos 68: sem a faixa propria a linha nasceria laranja numa placa sadia.
         self.vram_rows.row("temp").setToolTip(
             "GDDR trabalha quente. Aviso a partir de 95 °C, crítico em 105 °C.")
+        self.vram_rows.row("gtt").setVisible(False)
+        self.vram_rows.row("gtt").setToolTip("Memória do sistema acessível pela GPU pelo driver AMDGPU.")
         card_vram.add(self.vram_rows)
         card_vram.body.addStretch(1)
         bottom.addWidget(card_vram, 1)
@@ -140,7 +142,10 @@ class GpuView(View):
         self.kpi.set("vram", units.integer(vram_pct), theme.load_color(vram_pct),
                      units.mib_pair(g.get("vram_used"), g.get("vram_total")))
         fan = g.get("fan_pct")
-        self.kpi.set("fan", units.integer(fan), theme.TXT, units.rpm(g.get("fan_rpm")))
+        fan_note = units.rpm(g.get("fan_rpm"))
+        if g.get("fan_pct_source") == "pwm":
+            fan_note += " · % PWM"
+        self.kpi.set("fan", units.integer(fan), theme.TXT, fan_note)
 
         self.chart.set_values("usage", h.values("gpu_pct"))
         self.chart.set_values("vram", h.values("vram_pct"))
@@ -172,6 +177,9 @@ class GpuView(View):
         self.vram_rows.row("temp").setVisible(vt is not None)
         self.vram_rows.set("temp", units.temp(vt), theme.vram_temp_color(vt))
         self.vram_rows.set("clock", units.mhz(g.get("mem_freq")))
+        gtt_used, gtt_total = g.get("gtt_used"), g.get("gtt_total")
+        self.vram_rows.row("gtt").setVisible(gtt_used is not None and bool(gtt_total))
+        self.vram_rows.set("gtt", units.mib_pair(gtt_used, gtt_total))
 
         static = g.get("static", {})
         self.info.set("name", g.get("name", units.DASH))
@@ -182,6 +190,8 @@ class GpuView(View):
                       else (mode or units.DASH))
         gen, width = static.get("pcie_gen"), static.get("pcie_width")
         self.info.set("pcie", f"Gen {gen} x{width}" if gen else units.DASH)
+        max_gen, max_width = static.get("pcie_max_gen"), static.get("pcie_max_width")
+        self.info.row("pcie").set_stat(f"capacidade Gen {max_gen} x{max_width}" if max_gen and max_width else "")
         volts = g.get("volts")
         self.info.row("volts").setVisible(volts is not None)
         self.info.set("volts", f"{volts:.3f} V" if volts is not None else units.DASH)

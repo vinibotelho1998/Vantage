@@ -62,6 +62,7 @@ EXCLUDED = (
     "steamwebhelper.exe", "EpicGamesLauncher.exe", "Battle.net.exe",
 )
 
+LINUX_POLL_S = 0.1         # leitura do anel de quadros do layer Vulkan
 MAX_SAMPLES = 60000        # ~7 min a 144 fps por swapchain
 AGGREGATE_HZ = 4.0
 STALE_STREAM_S = 5.0       # sem frames por tanto tempo -> some da lista
@@ -158,6 +159,8 @@ class FpsEngine:
         self._threads: list[threading.Thread] = []
 
         self._status = "parado"
+        self._linux_ativo = False
+        self._leitor_linux = None
         self._restarts = 0
         self._last_frame_at = 0.0
         self._alive_at = 0.0
@@ -190,7 +193,7 @@ class FpsEngine:
 
     def start(self) -> None:
         if os.name != "nt":
-            self._status = "captura de FPS indisponível no Linux"
+            self._start_linux()
             return
         if self._threads:
             return
@@ -199,6 +202,44 @@ class FpsEngine:
         t = threading.Thread(target=self._aggregate_loop, name="fps-aggregator", daemon=True)
         t.start()
         self._threads.append(t)
+
+    def _start_linux(self) -> None:
+        """Sem PresentMon: o layer Vulkan do Vantage grava os quadros e este leitor os traz."""
+        if self._threads:
+            return
+        from ..platform import vklayer
+        ok, mensagem = vklayer.preparar()
+        self._status = mensagem if not ok else "aguardando um jogo"
+        if not ok:
+            _log.warning("captura de FPS no Linux: %s", mensagem)
+            return
+        _log.info("captura de FPS no Linux: %s", mensagem)
+        from .fps_linux import LeitorLinux
+        self._stop.clear()
+        self._leitor_linux = LeitorLinux(vklayer.pasta_de_trabalho())
+        self._linux_ativo = True
+        for alvo, nome in ((self._ler_linux, "fps-linux-reader"), (self._aggregate_loop, "fps-aggregator")):
+            t = threading.Thread(target=alvo, name=nome, daemon=True)
+            t.start()
+            self._threads.append(t)
+
+    def _ler_linux(self) -> None:
+        while not self._stop.wait(LINUX_POLL_S):
+            try:
+                lote = self._leitor_linux.varrer()
+                if lote:
+                    self._registrar(lote)
+                    self._status = "capturando"
+                    self._alive_at = time.monotonic()
+            except Exception:
+                _log.exception("erro lendo os quadros do layer")
+        self._leitor_linux.fechar()
+
+    def _stop_linux(self) -> None:
+        from ..platform import vklayer
+        self._linux_ativo = False
+        vklayer.desativar()
+        self._threads.clear()
 
     def _spawn_supervisor(self) -> None:
         """Sobe (ou substitui) a thread que cuida do PresentMon.
@@ -221,6 +262,7 @@ class FpsEngine:
     def stop(self) -> None:
         self._stop.set()
         if os.name != "nt":
+            self._stop_linux()
             return
         with self._proc_lock:
             sessao = self._session_name(self._gen)
@@ -239,6 +281,8 @@ class FpsEngine:
 
     @property
     def running(self) -> bool:
+        if os.name != "nt":
+            return self._linux_ativo
         with self._proc_lock:
             return self._proc is not None and self._proc.poll() is None
 
@@ -256,6 +300,9 @@ class FpsEngine:
 
     def restart(self) -> None:
         """Reinicio manual da captura (menu / configuracoes)."""
+        if os.name != "nt":
+            self.reset()
+            return
         self._force_restart.set()
         self._kill_process()
 
@@ -609,6 +656,10 @@ class FpsEngine:
                 fator = self._t_scale / scale
                 batch = [(k, (sm[0] * fator,) + sm[1:], a, m, y)
                          for k, sm, a, m, y in batch]
+        self._registrar(batch)
+
+    def _registrar(self, batch: list) -> None:
+        """Guarda um lote de (chave, amostra, app, "modo|runtime", sync), venha de onde vier."""
         if not batch:
             return
         now = time.monotonic()
@@ -711,7 +762,8 @@ class FpsEngine:
         while not self._stop.wait(period):
             try:
                 self._recompute()
-                self._watchdog()
+                if os.name == "nt":
+                    self._watchdog()
             except Exception:
                 _log.exception("erro agregando metricas de frame")
 
@@ -737,7 +789,8 @@ class FpsEngine:
         streams: dict[int, FrameStream] = {}
         windows: dict[int, list[tuple]] = {}
         for pid, (_count, windowed, meta) in best.items():
-            metrics: FrameMetrics = fr.compute(windowed, self._now_window)
+            metrics: FrameMetrics = fr.compute(windowed, self._now_window,
+                                               tracks_displayed=meta["runtime"] != "Vulkan")
             streams[pid] = FrameStream(
                 pid=pid, app=meta["app"], present_mode=meta["mode"],
                 sync_interval=meta["sync"], last_seen=meta["seen"], metrics=metrics)

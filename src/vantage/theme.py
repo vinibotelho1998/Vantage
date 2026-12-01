@@ -5,18 +5,20 @@ Fonte unica de verdade do visual. Nenhum modulo de UI deve declarar cor propria.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 
-BG = "#080A0F"          # fundo da janela
-BG_SUNKEN = "#05070B"   # fundo de graficos / areas rebaixadas
-SURFACE = "#0F141C"     # card padrao
-SURFACE_2 = "#141B26"   # card elevado / hover
-SURFACE_3 = "#1B2432"   # chips, inputs
-LINE = "#1E2735"        # divisoria sutil
-LINE_HI = "#2B3749"     # divisoria destacada / borda de input
+BG = "#0D1118"          # fundo da janela
+BG_SUNKEN = "#0A0E15"   # gráficos e áreas rebaixadas
+SIDEBAR = "#111722"     # navegação
+SURFACE = "#141C28"     # card padrão
+SURFACE_2 = "#1A2534"   # card elevado / hover
+SURFACE_3 = "#223043"   # chips, inputs
+LINE = "#263347"        # divisória sutil
+LINE_HI = "#3A4D65"     # divisória destacada / borda de input
 
-TXT = "#E9EFF8"
-MUTE = "#9BA9BD"
-FAINT = "#5E6C82"
+TXT = "#EDF3FC"
+MUTE = "#A9B8CD"
+FAINT = "#8699B2"
 
 CPU = "#4C9AFF"
 GPU = "#31D583"
@@ -32,15 +34,15 @@ BAD = "#FF5C5C"
 CRIT = "#FF2D55"
 IDLE = "#5E6C82"
 
-FONT_UI = "Segoe UI"
-FONT_DISPLAY = "Bahnschrift"
-FONT_MONO = "Cascadia Mono"
+FONT_UI = "Segoe UI" if os.name == "nt" else "Noto Sans"
+FONT_DISPLAY = "Bahnschrift" if os.name == "nt" else "Adwaita Sans"
+FONT_MONO = "Cascadia Mono" if os.name == "nt" else "monospace"
 
-RADIUS = 12
-RADIUS_SM = 8
-RADIUS_XS = 5
+RADIUS = 14
+RADIUS_SM = 9
+RADIUS_XS = 7
 GAP = 12
-PAD = 14
+PAD = 16
 
 SCALE = 1.0
 

@@ -30,6 +30,21 @@ que reinicia sozinho ao trocar de resolucao ou de API grafica.
 """
 
 
+def linux_steam_app_id(pid: int) -> str:
+    """AppID anunciado pelo processo do jogo, inclusive dentro do Proton."""
+    if pid <= 0:
+        return ""
+    try:
+        env = psutil.Process(pid).environ()
+    except (OSError, psutil.Error):
+        return ""
+    for key in ("SteamAppId", "SteamGameId"):
+        value = env.get(key, "")
+        if value.isascii() and value.isdecimal() and value.lstrip("0"):
+            return value
+    return ""
+
+
 class GameSession:
     def __init__(self, path: str, args: str = "",
                  start_grace: float = START_GRACE_S,
@@ -47,6 +62,7 @@ class GameSession:
         """Processo do jogo ja' encontrado; evita varrer a tabela toda."""
         self._steam_id = ""
         self._steam_reaper: psutil.Process | None = None
+        self._steam_game: psutil.Process | None = None
         self.adopted = False
         """Ja' descobrimos o processo real do jogo (ver App._adopt_game_process)."""
         self.direct = True
@@ -105,7 +121,12 @@ class GameSession:
 
     def running(self) -> bool:
         agora = time.monotonic()
-        if self._alive():
+        alive = self._alive()
+        if self._steam_id and not self._seen_alive:
+            # A preparação da Steam pode iniciar e encerrar processos antes
+            # de abrir o jogo. Só a janela ou o renderizador confirma a partida.
+            return alive or (agora - self.started_at) < self.start_grace
+        if alive:
             self._seen_alive = True
             self._last_alive = agora
             return True
@@ -127,12 +148,44 @@ class GameSession:
                     return False
                 return True
             if self._steam_id:
+                try:
+                    if (self._steam_game is not None and self._steam_game.is_running()
+                            and self._steam_game.status() != psutil.STATUS_ZOMBIE):
+                        return True
+                except psutil.Error:
+                    pass
                 return self._steam_running()
         return self._alive_by_name()
 
     @property
     def native_pid(self):
         return self._proc.pid if self._proc is not None and self._proc.poll() is None else None
+
+    def owns_linux_window(self, pid: int) -> bool:
+        """Confirma que a janela ativa pertence ao jogo disparado pelo Vantage."""
+        if pid <= 0:
+            return False
+        try:
+            if self._proc is not None:
+                return os.getpgid(pid) == self._proc.pid
+            if self._steam_id:
+                return linux_steam_app_id(pid) == self._steam_id
+        except (OSError, psutil.Error):
+            pass
+        return False
+
+    def confirm_linux_game(self, pid: int) -> bool:
+        """Marca o início ao reconhecer a janela ou o renderizador do jogo."""
+        if not self.owns_linux_window(pid):
+            return False
+        if self._steam_id and (self._steam_game is None or self._steam_game.pid != pid):
+            try:
+                self._steam_game = psutil.Process(pid)
+            except psutil.Error:
+                return False
+            self._seen_alive = True
+            self._last_alive = time.monotonic()
+        return True
 
     def _steam_running(self):
         if self._steam_reaper is not None and self._steam_reaper.is_running():

@@ -34,7 +34,7 @@ if os.name != "nt":
 
 
 # Testes que exercitam comportamento que so' existe no Windows: registro, ETW e
-# PresentMon, CCD de monitores, WMI, gamepad XInput, benchmark de disco e o launcher
+# PresentMon, CCD de monitores, WMI, gamepad XInput e o launcher
 # com troca de tela. No Linux o app nao tem esses caminhos (ver README, secao Linux),
 # entao o teste nao tem o que provar la'. Cada um segue rodando no Windows.
 SO_WINDOWS = {
@@ -99,18 +99,6 @@ SO_WINDOWS = {
     ),
     "test_launcher_varredura.py": (
         "test_trocar_a_tela_do_big_picture_grava_e_redesenhar_nao_grava",
-    ),
-    "test_memory_view.py": (
-        "test_benchmark_recusado_explica_o_motivo_na_propria_tela",
-        "test_resultado_do_teste_chega_mesmo_com_a_aba_no_fundo",
-        "test_fechar_o_app_cancela_o_teste_em_andamento",
-        "test_o_tamanho_escolhido_chega_ao_motor",
-        "test_a_unidade_escolhida_manda_no_botao_de_testar",
-        "test_desmarcar_a_ultima_fase_e_ignorado",
-        "test_fase_desmarcada_nao_deixa_travessao_no_resultado",
-        "test_iops_de_uma_fase_so_diz_qual_fase_foi_medida",
-        "test_o_resumo_mostra_o_espaco_que_o_teste_vai_exigir",
-        "test_so_leitura_marcada_avisa_que_o_arquivo_e_gravado_antes",
     ),
     "test_overlay_arranjo.py": (
         "test_o_aviso_de_administrador_sobrevive_ao_corte_do_compacto",

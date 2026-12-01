@@ -1,6 +1,8 @@
 """Tela da CPU: uso por nucleo, clocks, temperatura, potencia e processos."""
 from __future__ import annotations
 
+import os
+
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout
 
 from ... import theme
@@ -72,11 +74,15 @@ class CpuView(View):
         bottom = QHBoxLayout()
         bottom.setSpacing(theme.scaled(theme.GAP))
         card_info = Card("Processador", theme.CPU)
+        clock_label = "Clock base" if os.name == "nt" else "Clock máximo informado"
         self.info = MetricList([
-            ("name", "Modelo"), ("cores", "Núcleos / Threads"), ("base", "Clock base"),
+            ("name", "Modelo"), ("cores", "Núcleos / Threads"), ("base", clock_label),
             ("board", "Placa-mãe"), ("volts", "Tensão"), ("vid", "VID pedido"),
-            ("uptime", "Ligado há"),
+            ("uptime", "Ligado há"), ("pressure", "Espera por CPU · 10 s"),
         ])
+        pressure_row = self.info.row("pressure")
+        pressure_row.setVisible(False)
+        pressure_row.setToolTip("Parcela dos últimos 10 segundos em que ao menos uma tarefa ficou esperando CPU.")
         card_info.add(self.info)
         card_info.body.addStretch(1)
         bottom.addWidget(card_info, 1)
@@ -173,6 +179,10 @@ class CpuView(View):
         self.info.set("board", d.get("board_name") or units.DASH)
         self._mostrar_tensao(d)
         self.info.set("uptime", units.duration(d.get("uptime")))
+        pressure = (d.get("linux_pressure") or {}).get("cpu_some")
+        self.info.row("pressure").setVisible(pressure is not None)
+        if pressure is not None:
+            self.info.set("pressure", f"{pressure:.2f}%")
 
         st = self.app.stats
         self.stats_rows.set("usage", st.fmt("cpu_pct", 0, "%") or units.DASH)

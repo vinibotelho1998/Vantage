@@ -132,7 +132,7 @@ class FrameMetrics:
 
     stutter_pct: float = 0.0
     hitches: int = 0
-    dropped_pct: float = 0.0
+    dropped_pct: float | None = 0.0
     consistency: float | None = None    # 0..100, maior = frametime mais estavel
     smoothness: float | None = None     # 0..100, qualidade da cadencia
     jump_pct: float = 0.0               # % de quadros 1,5x mais lentos que o anterior
@@ -187,9 +187,10 @@ def window(samples: list[tuple], seconds: float) -> list[tuple]:
     return samples[lo:]
 
 
-def compute(samples: list[tuple], now_window: float = 1.0) -> FrameMetrics:
+def compute(samples: list[tuple], now_window: float = 1.0,
+            *, tracks_displayed: bool = True) -> FrameMetrics:
     """Calcula todas as metricas de uma janela ja recortada de frames."""
-    m = FrameMetrics()
+    m = FrameMetrics(dropped_pct=0.0 if tracks_displayed else None)
     n = len(samples)
     m.frames = n
     if n == 0:
@@ -238,8 +239,9 @@ def compute(samples: list[tuple], now_window: float = 1.0) -> FrameMetrics:
     m.stutter_pct = round(100.0 * stutters / len(fts), 2)
     m.hitches = hitches
 
-    dropped = sum(1 for s in samples if s[DISPLAYED] != s[DISPLAYED])
-    m.dropped_pct = round(100.0 * dropped / n, 2)
+    if tracks_displayed:
+        dropped = sum(1 for s in samples if s[DISPLAYED] != s[DISPLAYED])
+        m.dropped_pct = round(100.0 * dropped / n, 2)
 
     m.ft_jitter, jumps, m.jump_severity = _pacing(fts, m.ft_med or 0.0)
     m.jump_pct = round(100.0 * jumps / len(fts), 2)
@@ -255,6 +257,8 @@ def compute(samples: list[tuple], now_window: float = 1.0) -> FrameMetrics:
     m.click_to_photon = _avg_col(samples, C2P)
 
     _classify_bottleneck(m, samples)
+    if not tracks_displayed and m.bottleneck == BOTTLENECK_NA:
+        m.bottleneck_detail = "captura sem dados de ocupação da CPU/GPU por quadro"
     return m
 
 

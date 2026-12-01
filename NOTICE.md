@@ -42,3 +42,11 @@ redistribuídos sem modificação. Copyright (C) 2017-2024 Intel Corporation, li
 em [`tools/LICENSE.txt`](tools/LICENSE.txt) e detalhes em
 [`tools/NOTICE.md`](tools/NOTICE.md). Quando o binário falta, o app baixa a release
 oficial.
+
+## Cabeçalhos do Vulkan
+
+O layer de FPS do Linux (`src/vantage/native/`) compila contra os cabeçalhos
+`vulkan_core.h`, `vk_layer.h`, `vk_platform.h` e `vk_video/` da Khronos Group, versão
+1.3.240, versionados em `src/vantage/native/vulkan/` e `src/vantage/native/vk_video/`
+sem modificação. A licença [Apache-2.0](src/vantage/native/LICENSE.Apache-2.0.txt)
+acompanha os cabeçalhos. Eles são usados na compilação do layer.

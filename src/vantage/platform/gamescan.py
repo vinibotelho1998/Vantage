@@ -139,17 +139,12 @@ def _melhor_exe(raiz: Path, titulo: str) -> Path | None:
 def _do_steam() -> list[Achado]:
     from . import art
 
-    root = art._steam_root()
-    if root is None:
-        return []
     achados: list[Achado] = []
-    for lib in art._steam_libraries(root):
+    libraries = dict.fromkeys(lib.resolve() for root in art._steam_roots()
+                             for lib in art._steam_libraries(root))
+    for lib in libraries:
         pasta = lib / "steamapps"
-        try:
-            manifestos = list(pasta.glob("appmanifest_*.acf"))
-        except OSError:
-            continue
-        for acf in manifestos:
+        for acf in sorted(pasta.glob("appmanifest_*.acf")):
             try:
                 texto = acf.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -159,17 +154,22 @@ def _do_steam() -> list[Achado]:
             if not nome or not instalado:
                 continue
             titulo = nome.group(1).strip()
-            # Redistribuivel e ferramenta entram como "jogo" no manifesto; nao
-            # sao jogo e nem tem executavel proprio para abrir.
-            if _e_lixo(titulo) or "redistributable" in titulo.lower():
+            if not titulo or "redistributable" in titulo.casefold():
                 continue
             destino = pasta / "common" / instalado.group(1)
             if not destino.is_dir():
                 continue
             if os.name != "nt":
                 appid = acf.stem.removeprefix("appmanifest_")
-                if appid.isdecimal():
+                steam_tool = (
+                    appid in {"228980", "1493710", "241100"}
+                    or re.fullmatch(r"Steam Linux Runtime(?: [\d.]+)?(?: \(.*\))?", titulo, re.I)
+                    or (destino / "compatibilitytool.vdf").is_file()
+                )
+                if appid.isascii() and appid.isdecimal() and not steam_tool:
                     achados.append(Achado(titulo[:40], f"steam://rungameid/{appid}", "Steam"))
+                continue
+            if _e_lixo(titulo):
                 continue
             exe = _melhor_exe(destino, titulo)
             if exe is not None:

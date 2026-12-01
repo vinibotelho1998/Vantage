@@ -22,6 +22,7 @@ from vantage.sensors.lhm import SensorNode  # noqa: E402
 from vantage.ui.views import memory  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
+_MOUNT = "D:\\" if os.name == "nt" else "/mnt/biblioteca de jogos"
 
 
 class _Lhm:
@@ -102,7 +103,7 @@ def test_benchmark_recusado_explica_o_motivo_na_propria_tela():
     """Recusa que so' vai para o log deixa o usuario achando que o botao quebrou."""
     v = _view()
     v._bench.iniciar = lambda *_a, **_k: (False, "Espaço livre insuficiente.")
-    v._iniciar_bench("Z:\\")
+    v._iniciar_bench(_MOUNT)
     assert "insuficiente" in v.bench_aviso.text()
     assert not v.btn_cancelar.isVisibleTo(v)
 
@@ -116,11 +117,11 @@ def test_resultado_do_teste_chega_mesmo_com_a_aba_no_fundo():
     """
     v = _view()
     v._bench.iniciar = lambda *_a, **_k: (True, "")
-    v._iniciar_bench("D:\\")
+    v._iniciar_bench(_MOUNT)
     v.setVisible(False)
     v._bench.estado = lambda: {
-        "ativo": False, "unidade": "D:\\", "fase": "concluído", "progresso": 1.0,
-        "erro": "", "resultado": diskbench.Resultado(unidade="D:\\", leitura_seq=2.8e9)}
+        "ativo": False, "unidade": _MOUNT, "fase": "concluído", "progresso": 1.0,
+        "erro": "", "resultado": diskbench.Resultado(unidade=_MOUNT, leitura_seq=2.8e9)}
     v._tick_tarefas()
     assert "GB/s" in v.bench_rows.row("rseq")._value.text()
     assert v.btn_testar.text() == "Testar unidade"
@@ -145,22 +146,40 @@ def test_o_tamanho_escolhido_chega_ao_motor():
     v._sync_opcoes_bench()
     pedidos = []
     v._bench.iniciar = lambda mount, opcoes=None: (pedidos.append((mount, opcoes)), (True, ""))[1]
-    v._iniciar_bench("D:\\")
+    v._iniciar_bench(_MOUNT)
     mount, opcoes = pedidos[0]
-    assert mount == "D:\\"
+    assert mount == _MOUNT
     assert opcoes.tamanho == 4096 * diskbench.MIB
 
 
 def test_a_unidade_escolhida_manda_no_botao_de_testar():
     """Antes o botao abria um menu; agora ele roda na unidade que esta' na tela."""
     v = _view()
-    v.on_system({"disks": [{"mount": "C:\\"}, {"mount": "D:\\"}]})
-    v._set_unidade("D:\\")
-    assert v.cfg.diskbench_drive == "D:\\"
+    root = "C:\\" if os.name == "nt" else "/"
+    v.on_system({"disks": [{"mount": root, "device": "/dev/sda1", "opts": "rw"},
+                           {"mount": _MOUNT, "device": "/dev/sdb1", "opts": "rw"}]})
+    v._set_unidade(_MOUNT)
+    assert v.cfg.diskbench_drive == _MOUNT
     pedidos = []
     v._bench.iniciar = lambda mount, opcoes=None: (pedidos.append(mount), (True, ""))[1]
-    v._iniciar_bench()
-    assert pedidos == ["D:\\"]
+    v.btn_testar.clicked.emit()
+    assert pedidos == [_MOUNT]
+
+
+def test_unidades_linux_ignora_rede_e_volume_sem_escrita_e_pede_escolha_se_desmontar():
+    if os.name == "nt":
+        return
+    v = _view()
+    root = {"mount": "/", "device": "/dev/sda1", "opts": "rw,relatime"}
+    jogos = {"mount": _MOUNT, "device": "/dev/sdb1", "opts": "rw"}
+    v.on_system({"disks": [root, jogos, {"mount": "/boot", "device": "/dev/sda2", "opts": "ro"},
+                           {"mount": "/rede", "device": "host:/share", "opts": "rw"}]})
+    assert v._opcoes_unidade() == [("/", "/"), (_MOUNT, _MOUNT)]
+    v._set_unidade(_MOUNT)
+    assert v.opt_unidade.toolTip() == _MOUNT
+    v.on_system({"disks": [root]})
+    assert v.opt_unidade.isEnabled()
+    assert not v.btn_testar.isEnabled()
 
 
 def test_desmarcar_a_ultima_fase_e_ignorado():
@@ -176,10 +195,10 @@ def test_fase_desmarcada_nao_deixa_travessao_no_resultado():
     """Travessao numa fase que ninguem pediu se le' como 'o teste falhou aqui'."""
     v = _view()
     v._bench.iniciar = lambda *_a, **_k: (True, "")
-    v._iniciar_bench("D:\\")
+    v._iniciar_bench(_MOUNT)
     v._bench.estado = lambda: {
-        "ativo": False, "unidade": "D:\\", "fase": "concluído", "progresso": 1.0,
-        "erro": "", "resultado": diskbench.Resultado(unidade="D:\\", leitura_seq=2.8e9,
+        "ativo": False, "unidade": _MOUNT, "fase": "concluído", "progresso": 1.0,
+        "erro": "", "resultado": diskbench.Resultado(unidade=_MOUNT, leitura_seq=2.8e9,
                                                      fases=("rseq",))}
     v._tick_tarefas()
     assert v.bench_rows.row("rseq").isVisibleTo(v)
@@ -191,7 +210,7 @@ def test_iops_de_uma_fase_so_diz_qual_fase_foi_medida():
     """"9k / —" não diz se o que sobrou na linha é leitura ou escrita."""
     v = _view()
     v._mostrar_bench({"erro": "", "resultado": diskbench.Resultado(
-        unidade="D:\\", leitura_alea=4e7, iops_leitura=9000.0, fases=("ralea",))})
+        unidade=_MOUNT, leitura_alea=4e7, iops_leitura=9000.0, fases=("ralea",))})
     linha = v.bench_rows.row("iops")
     assert "leitura" in linha._label.text()
     assert "/" not in linha._value.text()

@@ -28,6 +28,16 @@ def snapshot():
              "primary": d.primary} for d in list_displays()]
 
 
+def desktop_file_name() -> str:
+    data_home = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"
+    data_dirs = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    for directory in (data_home, *filter(None, data_dirs)):
+        for name in ("Vantage", "vantage"):
+            if (Path(directory) / "applications" / f"{name}.desktop").is_file():
+                return name
+    return "vantage"
+
+
 def set_autostart(enable):
     entry = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "autostart/vantage.desktop"
     if not enable:

@@ -84,6 +84,104 @@ def test_placa_amd_traz_driver_pcie_vbios_e_limites(sysfs):
     assert dados["gpu_watts"] == 50
 
 
+def test_potencia_rapl_faz_delta_de_energia_e_trata_volta_do_contador(sysfs):
+    from vantage.sensors.linux import LinuxSensors
+
+    sys_, proc = sysfs
+    package = sys_ / "class/powercap/intel-rapl:0"
+    cores = sys_ / "class/powercap/intel-rapl:0:0"
+    dram = sys_ / "class/powercap/intel-rapl:0:1"
+    for path, name, energy in ((package, "package-0", 995_000_000), (cores, "core", 2_000_000),
+                               (dram, "dram", 200_000_000)):
+        _escrever(path / "name", name)
+        _escrever(path / "energy_uj", str(energy))
+        _escrever(path / "max_energy_range_uj", "1000000000")
+
+    now = 1.0
+    sensors = LinuxSensors(sys_, proc, clock=lambda: now)
+    assert "cpu_watts" not in sensors.read()
+    _escrever(package / "energy_uj", "25000000")
+    _escrever(cores / "energy_uj", "8000000")
+    now = 2.0
+    reading = sensors.read()
+    assert reading["cpu_watts"] == 30
+    assert reading["cpu_watts_cores"] == 6
+    assert [(node.name, node.value) for node in sensors.tree() if node.hardware == "CPU (RAPL)"] == [
+        ("Pacote", 30), ("Núcleos", 6),
+    ]
+
+    # Se o contador for zerado fora da borda, não inventa um salto de centenas de W.
+    _escrever(package / "energy_uj", "1000")
+    now = 3.0
+    assert "cpu_watts" not in sensors.read()
+
+
+def test_pressao_do_kernel_preserva_zero_e_ignora_cpu_full(sysfs):
+    sys_, proc = sysfs
+    _escrever(proc / "pressure/cpu", "some avg10=0.00 avg60=0.00\nfull avg10=99.00\n")
+    _escrever(proc / "pressure/memory", "some avg10=2.50 avg60=3.00\nfull avg10=0.20\n")
+    _escrever(proc / "pressure/io", "some avg10=nan\nfull avg10=101\n")
+    _, reading = _ler((sys_, proc))
+    assert reading["linux_pressure"] == {"cpu_some": 0, "memory_some": 2.5, "memory_full": 0.2}
+
+
+def test_termica_dimm_nvme_e_pwm_amdgpu(sysfs):
+    from vantage.sensors.linux import LinuxSensors
+
+    sys_, proc = sysfs
+    dimm = sys_ / "class/hwmon/hwmon4"
+    _escrever(dimm / "name", "spd5118")
+    _escrever(dimm / "temp1_input", "49250")
+    _escrever(dimm / "temp1_crit", "85000")
+    nvme = sys_ / "devices/pci0000:00/nvme/nvme0"
+    hwmon = nvme / "hwmon/hwmon5"
+    _escrever(nvme / "model", "SSD de teste")
+    _escrever(hwmon / "name", "nvme")
+    _escrever(hwmon / "temp1_input", "44750")
+    (hwmon / "device").symlink_to(nvme, target_is_directory=True)
+    (sys_ / "class/hwmon/hwmon5").symlink_to(hwmon, target_is_directory=True)
+    gpu = sys_ / "class/hwmon/hwmon3"
+    (gpu / "fan1_max").unlink()
+    _escrever(gpu / "pwm1", "0")
+
+    now = 0.0
+    sensors = LinuxSensors(sys_, proc, clock=lambda: now)
+    reading = sensors.read()
+    assert reading["ram_temp"] == 49.25 and reading["ram_modules"][0]["critical"] == 85
+    assert reading["nvme_temp"] == 44.75
+    assert reading["linux_nvme"]["nvme0"] == {"name": "SSD de teste (nvme0)", "temp": 44.75}
+    assert reading["gpu_fan_pct"] == 0 and reading["gpu_fan_pct_source"] == "pwm"
+    _escrever(dimm / "temp1_input", "50000")
+    now = 1.0
+    assert sensors.read()["ram_temp"] == 49.25
+    now = 5.0
+    assert sensors.read()["ram_temp"] == 50
+
+
+def test_vram_residente_filtra_a_placa_e_deduplica_descritores(tmp_path):
+    from vantage.sensors.gpu import LinuxProcessVram
+
+    proc = tmp_path / "90"
+    fd_path = proc / "fd"
+    fd_path.mkdir(parents=True)
+    _escrever(proc / "stat", "90 (A Game) S " + "0 " * 18 + "123")
+    for fd, device, client, field, amount in (
+        ("3", "0000:03:00.0", "7", "drm-resident-vram", "131072 KiB"),
+        ("4", "0000:03:00.0", "7", "drm-memory-vram", "128 MiB"),
+        ("5", "0000:03:00.0", "8", "drm-resident-vram", "16 MiB"),
+        ("6", "0000:01:00.0", "8", "drm-resident-vram", "65 MiB"),
+    ):
+        (fd_path / fd).symlink_to("/dev/dri/renderD128")
+        _escrever(proc / "fdinfo" / fd, f"drm-pdev:\t{device}\ndrm-client-id:\t{client}\n{field}:\t{amount}\n")
+
+    reader = LinuxProcessVram(tmp_path)
+    reader.follow(90)
+    assert reader.read_mb("0000:03:00.0") == 144
+    assert reader.read_mb() is None
+    _escrever(proc / "stat", "90 (Other) S " + "0 " * 18 + "999")
+    assert reader.read_mb("0000:03:00.0") is None
+
+
 def test_chips_ganham_titulo_legivel_e_canais_sem_rotulo_ganham_nome(sysfs):
     leitor, _ = _ler(sysfs)
     nos = {(n.hardware, n.name): n for n in leitor.tree()}

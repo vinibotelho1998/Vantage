@@ -5,33 +5,36 @@ import math
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QVBoxLayout
+from PySide6.QtWidgets import QBoxLayout, QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
 
 from ... import theme
 from ...core import frames as fr
 from ...core import units
 from ..charts import BarMeter, Gauge, Plot, Sparkline, TimeSeriesChart
-from ..components import Badge, Card, KpiStrip, MetricList, dimm_color, label
+from ..components import (
+    Badge, Card, IconWidget, KpiStrip, MetricList, PillButton, colunas_equilibradas, dimm_color, label,
+)
 from ..components import linha_opcional as _linha
 from .base import View, scroll_page
 
 _KPIS = [
-    ("cpu", "CPU", "%"), ("cpu_temp", "CPU temp", "°C"),
-    ("gpu", "GPU", "%"), ("gpu_temp", "GPU temp", "°C"),
+    ("cpu", "CPU", "%"), ("cpu_temp", "Temp. CPU", "°C"),
+    ("gpu", "GPU", "%"), ("gpu_temp", "Temp. GPU", "°C"),
     ("ram", "Memória", "%"), ("vram", "VRAM", "%"),
     ("fps", "FPS", ""), ("power", "Consumo", "W"),
 ]
 
-_CARD_COM_MEDIDOR = 212
-"""Largura de card abaixo da qual o medidor circular sai. Com ele, 212 px e' o
-que ainda cabe "Frequência 6000 MHz" ao lado; e' a largura de cada card numa
-janela de 1360 px."""
+_KPI_COLORS = (theme.CPU, theme.CPU, theme.GPU, theme.GPU,
+               theme.RAM, theme.DISK, theme.FPS, theme.WARN)
+_BOTTLENECK_COLORS = {fr.BOTTLENECK_CPU: theme.CPU, fr.BOTTLENECK_GPU: theme.GPU}
+_CARD_WIDTH = 240
 
 
 class DashboardView(View):
     key = "dashboard"
     title = "Painel"
     glyph = "▦"
+    subtitle = "Atividade do sistema e desempenho em jogo"
 
     def __init__(self, app) -> None:
         super().__init__(app)
@@ -39,24 +42,27 @@ class DashboardView(View):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(theme.scaled(theme.GAP))
 
-        self.kpi = KpiStrip(_KPIS, columns=8)
-        root.addWidget(self.kpi)
-
-        # O painel era a unica tela sem rolagem. Em janela baixa (notebook,
-        # meia tela de um 1080p) o layout espremia tudo abaixo do minimo e os
-        # chips da legenda caiam por cima do grafico; rolando, nada se sobrepoe.
         page, corpo = scroll_page()
         root.addWidget(page, 1)
 
-        middle = QHBoxLayout()
-        middle.setSpacing(theme.scaled(theme.GAP))
+        self.kpi = KpiStrip(_KPIS, columns=8, tile_width=119)
+        for (key, _caption, _unit), color in zip(_KPIS, _KPI_COLORS, strict=True):
+            self.kpi.tiles[key].set_marker(color)
+        corpo.addWidget(self.kpi)
+
+        self._insights = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._insights.setSpacing(theme.scaled(theme.GAP))
         self._cards: dict[str, Card] = {
             "timeline": self._build_timeline(),
             "fps": self._build_fps_card(),
         }
-        middle.addWidget(self._cards["timeline"], 5)
-        middle.addWidget(self._cards["fps"], 3)
-        corpo.addLayout(middle, 5)
+        self._insights.addWidget(self._cards["timeline"], 5)
+        self._insights.addWidget(self._cards["fps"], 3)
+        corpo.addLayout(self._insights)
+
+        self._details_heading = label("Componentes", 12, QFont.Weight.Bold, theme.TXT)
+        self._details_heading.setContentsMargins(0, theme.scaled(5), 0, 0)
+        corpo.addWidget(self._details_heading)
 
         self._grid = QGridLayout()
         self._grid.setSpacing(theme.scaled(theme.GAP))
@@ -72,7 +78,8 @@ class DashboardView(View):
             self._cards[key] = getattr(self, f"_build_{key}")()
         self._gauges = (self.cpu_gauge, self.gpu_gauge, self.ram_gauge)
         self._relayout_cards()
-        corpo.addLayout(self._grid, 4)
+        corpo.addLayout(self._grid)
+        corpo.addStretch(1)
 
     def _relayout_cards(self) -> None:
         """Reencaixa os cards de peca contando so' os visiveis.
@@ -87,6 +94,7 @@ class DashboardView(View):
         for i in range(self._grid.columnCount()):
             self._grid.setColumnStretch(i, 0)
         visiveis = [self._cards[k] for k in self._grid_keys if k not in self._ocultos]
+        self._details_heading.setVisible(bool(visiveis))
         if not visiveis:
             return
         colunas = max(1, min(self._colunas, len(visiveis)))
@@ -111,69 +119,103 @@ class DashboardView(View):
         encolhia era a coluna de numeros, ate' o valor ser cortado; o medidor so'
         repete a porcentagem que a faixa do topo ja' mostra, entao e' ele que sai.
         """
-        visiveis = sum(1 for k in self._grid_keys if not self._cards[k].isHidden())
+        visiveis = sum(1 for k in self._grid_keys if k not in self._ocultos)
         if not visiveis:
             return
+        colunas = min(self._colunas, visiveis)
         gap = theme.scaled(theme.GAP)
-        por_card = (self.width() - gap * (visiveis - 1)) / visiveis
-        mostrar = por_card >= theme.scaled(_CARD_COM_MEDIDOR)
+        por_card = (self.width() - theme.scaled(14) - gap * (colunas - 1)) / colunas
+        mostrar = por_card >= theme.scaled(_CARD_WIDTH)
         for gauge in self._gauges:
             if gauge.isHidden() == mostrar:
                 gauge.setVisible(mostrar)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self._encaixar_medidores()
+        width = self.width() - theme.scaled(14)
+        gap = theme.scaled(theme.GAP)
+        limit = max(1, (width + gap) // (theme.scaled(_CARD_WIDTH) + gap))
+        colunas = colunas_equilibradas(len(self._grid_keys) - len(self._ocultos), limit)
+        if colunas != self._colunas:
+            self._colunas = colunas
+            self._relayout_cards()
+        else:
+            self._encaixar_medidores()
+        wide = width >= theme.scaled(640)
+        self._insights.setDirection(QBoxLayout.Direction.LeftToRight if wide
+                                    else QBoxLayout.Direction.TopToBottom)
 
     def _build_timeline(self) -> Card:
-        card = Card("Linha do tempo", theme.accent_color(self.cfg.accent))
+        card = Card("Atividade do sistema", theme.accent_color(self.cfg.accent))
         self.chart = TimeSeriesChart([
             Plot("cpu", "CPU", theme.CPU),
             Plot("gpu", "GPU", theme.GPU),
             Plot("ram", "RAM", theme.RAM),
             Plot("vram", "VRAM", theme.DISK),
-        ], y_max=100.0, height=200)
+        ], y_max=100.0, height=218)
         self.chart.set_span(self.cfg.history_window)
-        card.add(self.chart, 1)
 
         legend = QHBoxLayout()
         legend.setSpacing(theme.scaled(6))
-        self._toggles: dict[str, Badge] = {}
+        self._toggles: dict[str, PillButton] = {}
         for key, name, color in (("cpu", "CPU", theme.CPU), ("gpu", "GPU", theme.GPU),
                                  ("ram", "RAM", theme.RAM), ("vram", "VRAM", theme.DISK)):
-            chip = Badge(name, color)
-            chip.setCursor(Qt.CursorShape.PointingHandCursor)
-            chip.mousePressEvent = lambda _e, k=key: self._toggle(k)
+            shown = key in self.cfg.dashboard_plots
+            chip = PillButton(name, color if shown else theme.FAINT, filled=shown)
+            chip.setToolTip(f"Mostrar ou ocultar {name} no gráfico")
+            chip.clicked.connect(lambda k=key: self._toggle(k))
             self._toggles[key] = chip
             legend.addWidget(chip)
-            if key not in self.cfg.dashboard_plots:
+            if not shown:
                 self.chart.toggle_plot(key)
-                chip.set_color(theme.FAINT)
         legend.addStretch(1)
-        self._span_label = label("", 7.5, QFont.Weight.Normal, theme.FAINT)
-        legend.addWidget(self._span_label)
         card.add_layout(legend)
+        card.add(self.chart, 1)
         return card
 
     def _toggle(self, key: str) -> None:
         self.chart.toggle_plot(key)
         plot = self.chart.plot(key)
         chip = self._toggles[key]
-        chip.set_color(plot.color if plot.visible else theme.FAINT)
+        chip.set_color(plot.color if plot.visible else theme.FAINT, filled=plot.visible)
         self.cfg.dashboard_plots = [k for k in self._toggles
                                     if self.chart.plot(k).visible]
         self.cfg.save()
 
     def _build_fps_card(self) -> Card:
-        card = Card("Jogo em foco", theme.FPS)
-        self.game_badge = Badge("nenhum", theme.FAINT)
-        card.add_header_widget(self.game_badge)
+        card = Card("Desempenho em jogo", theme.FPS)
+        self._game_idle = QWidget()
+        idle = QVBoxLayout(self._game_idle)
+        idle.setContentsMargins(0, 0, 0, 0)
+        idle.setSpacing(theme.scaled(9))
+        idle.addStretch(1)
+        alignment = Qt.AlignmentFlag.AlignHCenter
+        idle.addWidget(IconWidget("launcher", theme.FPS, 26), 0, alignment)
+        idle.addWidget(label("Sem jogo em foco", 12, QFont.Weight.Bold), 0, alignment)
+        self._idle_status = label("", 8.5, color=theme.MUTE)
+        self._idle_status.setAlignment(alignment)
+        self._idle_status.setWordWrap(True)
+        idle.addWidget(self._idle_status)
+        browse = PillButton("Abrir biblioteca", theme.FPS)
+        browse.clicked.connect(lambda: self.app.show_view("launcher"))
+        idle.addWidget(browse, 0, alignment)
+        idle.addStretch(1)
+        self._game_idle.setMinimumHeight(theme.scaled(175))
+        card.add(self._game_idle, 1)
+
+        self._game_active = QWidget()
+        active = QVBoxLayout(self._game_active)
+        active.setContentsMargins(0, 0, 0, 0)
+        active.setSpacing(theme.scaled(7))
+        card.add(self._game_active, 1)
+        self._game_active.hide()
+        self._fps_color = theme.MUTE
 
         hero = QHBoxLayout()
         hero.setSpacing(theme.scaled(12))
         col = QVBoxLayout()
         col.setSpacing(0)
-        self.fps_value = label("—", 56, QFont.Weight.Bold, theme.MUTE, theme.FONT_DISPLAY)
+        self.fps_value = label("—", 44, QFont.Weight.Bold, theme.MUTE, theme.FONT_DISPLAY)
         cap = label("FPS", 8, QFont.Weight.Bold, theme.FAINT)
         col.addWidget(self.fps_value)
         col.addWidget(cap)
@@ -182,19 +224,19 @@ class DashboardView(View):
 
         self.lows = MetricList([("avg", "Média"), ("low1", "1% Low"),
                                 ("ft", "Frametime")])
-        self.lows.setFixedWidth(theme.scaled(148))
+        self.lows.setMinimumWidth(theme.scaled(132))
         hero.addWidget(self.lows)
-        card.add_layout(hero)
+        active.addLayout(hero)
 
-        chips = QHBoxLayout()
+        chips = QGridLayout()
         chips.setSpacing(theme.scaled(6))
         self.bottleneck = Badge("—", theme.FAINT)
         self.smooth_badge = Badge("—", theme.FAINT)
         self.sync_badge = Badge("—", theme.FAINT)
-        for b in (self.bottleneck, self.smooth_badge, self.sync_badge):
-            chips.addWidget(b)
-        chips.addStretch(1)
-        card.add_layout(chips)
+        for index, badge in enumerate((self.bottleneck, self.smooth_badge, self.sync_badge)):
+            chips.addWidget(badge, index // 2, index % 2, Qt.AlignmentFlag.AlignLeft)
+        chips.setColumnStretch(2, 1)
+        active.addLayout(chips)
 
         # Frametime cru vira uma cerca de espetos: cada quadro ruim e' uma barra
         # inteira, e o desenho conta mais sobre densidade do que sobre a jogada.
@@ -205,7 +247,7 @@ class DashboardView(View):
             Plot("low", "1% low", theme.WARN, width=1.4),
         ], y_max=None, height=118, unit="")
         self.fps_chart.set_span(self.cfg.history_window)
-        card.add(self.fps_chart, 1)
+        active.addWidget(self.fps_chart, 1)
         return card
 
     def _build_cpu(self) -> Card:
@@ -282,6 +324,7 @@ class DashboardView(View):
         self.fps_chart.setVisible("frametime" in wanted)
         self.chart.configure(legend=False, **self.chart_config())
         self.chart.set_span(self.cfg.history_window)
+        self._cards["timeline"].set_hint(f"Últimos {self.cfg.history_window} s")
         self.fps_chart.configure(**self.chart_config())
         self.fps_chart.set_span(self.cfg.history_window)
         for spark in (self.cpu_spark, self.gpu_spark, self.ram_spark,
@@ -296,18 +339,17 @@ class DashboardView(View):
         travessao, e' informacao que nao informa; e' o que faz o app parecer
         quebrado em quem so' nao tem o sensor.
         """
-        tem_sensores = bool(d.get("lhm_ok"))
         tem_gpu = bool(gpu)
         visiveis = ["cpu", "ram", "fps"]
-        if tem_sensores:
+        if d.get("cpu_temp") is not None:
             visiveis.append("cpu_temp")
         if tem_gpu:
             visiveis.append("gpu")
-            if gpu.get("temp") is not None or gpu.get("temp_hotspot") is not None:
+            if gpu.get("temp") is not None:
                 visiveis.append("gpu_temp")
             if gpu.get("vram_total"):
                 visiveis.append("vram")
-        if tem_sensores or gpu.get("watts") is not None:
+        if d.get("cpu_watts") is not None or gpu.get("watts") is not None:
             visiveis.append("power")
         self.kpi.show_only(visiveis)
         mostrar_gpu = tem_gpu and "gpu" in self.cfg.dash_cards
@@ -330,7 +372,6 @@ class DashboardView(View):
                             ("ram", h.values("ram_pct")), ("vram", h.values("vram_pct"))):
             self.chart.set_values(key, values)
         self.chart.refresh()
-        self._span_label.setText(f"últimos {self.cfg.history_window}s")
 
         self.fps_chart.set_values("fps", h.values("fps"))
         self.fps_chart.set_values("low", h.values("fps_low1"))
@@ -360,22 +401,23 @@ class DashboardView(View):
                      f"{units.watts(gpu.get('watts'), 0)}")
 
         self.cpu_gauge.set_value(cpu, units.temp(ct), theme.load_color(cpu))
-        self.cpu_rows.set("temp", units.temp(ct), theme.temp_color(ct))
+        _linha(self.cpu_rows, "temp", ct, units.temp, theme.temp_color)
         self.cpu_rows.set("freq", units.clock(d.get("cpu_mhz")))
-        self.cpu_rows.set("watts", units.watts(d.get("cpu_watts")))
+        _linha(self.cpu_rows, "watts", d.get("cpu_watts"), units.watts, theme.TXT)
         # Linha sem sensor some em vez de virar travessao: o Vcore so' aparece
         # depois de o rail ser identificado, e nem toda placa entrega um.
         _linha(self.cpu_rows, "volts", d.get("cpu_volts"),
                lambda v: f"{v:.3f} V", theme.TXT)
-        self.cpu_rows.set("fan", units.rpm(d.get("cpu_fan")))
+        _linha(self.cpu_rows, "fan", d.get("cpu_fan"), units.rpm, theme.TXT)
         self.cpu_spark.set_values(h.values("cpu_pct"))
 
         self.gpu_gauge.set_value(gu, units.temp(gt), theme.load_color(gu))
-        self.gpu_rows.set("temp", units.temp(gt), theme.temp_color(gt))
-        self.gpu_rows.set("freq", units.mhz(gpu.get("freq")))
+        _linha(self.gpu_rows, "temp", gt, units.temp, theme.temp_color)
+        _linha(self.gpu_rows, "freq", gpu.get("freq"), units.mhz, theme.TXT)
         gw = gpu.get("watts")
-        self.gpu_rows.set("watts", ("~" if gpu.get("watts_estimated") else "")
-                          + units.watts(gw, 0))
+        _linha(self.gpu_rows, "watts", gw,
+               lambda value: ("~" if gpu.get("watts_estimated") else "") + units.watts(value, 0),
+               theme.TXT)
         _linha(self.gpu_rows, "volts", gpu.get("volts"), lambda v: f"{v:.3f} V", theme.TXT)
         # Mesma regra do tile: sem os dois sensores de memoria a linha some, em
         # vez de repetir um travessao que se le' como defeito da placa.
@@ -396,7 +438,7 @@ class DashboardView(View):
                lambda v: units.gib(v / 1024), theme.RAM)
         self.ram_rows.set_label("jogo", d.get("game_name") or "Jogo em foco")
         _linha(self.ram_rows, "temp", d.get("ram_temp"), units.temp, dimm_color(d))
-        self.ram_rows.set("freq", units.mhz(d.get("ram_freq")))
+        _linha(self.ram_rows, "freq", d.get("ram_freq"), units.mhz, theme.TXT)
         self.ram_rows.set("swap", f"{d.get('swap_used', 0):.1f} GB",
                           theme.load_color(d.get("swap_pct")))
         self.ram_spark.set_values(h.values("ram_pct"))
@@ -404,7 +446,7 @@ class DashboardView(View):
         self.disk_rows.set("used", f"{d.get('disk_used', 0):.0f} / "
                                    f"{d.get('disk_total', 0):.0f} GB")
         nt = d.get("nvme_temp")
-        self.disk_rows.set("temp", units.temp(nt), theme.temp_color(nt))
+        _linha(self.disk_rows, "temp", nt, units.temp, theme.temp_color)
         self.disk_rows.set("read", units.rate(d.get("disk_r")))
         self.disk_rows.set("write", units.rate(d.get("disk_w")))
         self.disk_bar.set_value(d.get("disk_pct"), theme.load_color(d.get("disk_pct")))
@@ -421,49 +463,44 @@ class DashboardView(View):
 
     def on_fps(self) -> None:
         stream = self.app.active_stream()
+        active = stream is not None
+        if self._game_active.isHidden() == active:
+            self._game_active.setVisible(active)
+            self._game_idle.setVisible(not active)
         if stream is None:
-            # O tile da faixa estava na lista e nunca recebia valor: travessao
-            # para sempre, mesmo com o jogo a 140 fps no card logo abaixo.
-            self.kpi.set("fps", units.DASH, theme.MUTE, "nenhum jogo")
-            self.fps_value.setText("—")
-            self.fps_value.setStyleSheet(f"color: {theme.MUTE};")
-            self.game_badge.update_badge("nenhum jogo", theme.FAINT)
-            # O tile de FPS da faixa nunca era preenchido: ficava com travessao
-            # com o jogo rodando a 140 no card logo abaixo.
-            self.kpi.set("fps", units.DASH, theme.MUTE, "sem jogo em foco")
-            for key in ("avg", "low1", "ft"):
-                self.lows.set(key, units.DASH, theme.MUTE)
-            self.bottleneck.update_badge(self.app.fps_hint(), theme.FAINT)
-            self.smooth_badge.update_badge("—", theme.FAINT)
-            self.sync_badge.update_badge("—", theme.FAINT)
+            self.kpi.set("fps", units.DASH, theme.MUTE, "Sem jogo em foco")
+            self._cards["fps"].set_hint("")
+            hint = self.app.fps_hint()
+            if hint.startswith(("nenhum jogo", "aguardando um jogo")):
+                hint = "Abra um jogo para ver FPS e tempo de quadro."
+            self._idle_status.setText(hint[:1].upper() + hint[1:])
             return
 
         m = stream.metrics
         now = m.fps_now or m.fps_avg
-        self.kpi.set("fps", units.integer(now), theme.fps_color(now),
-                     f"1% low {units.integer(m.low_1)}")
+        color = theme.fps_color(now)
+        self.kpi.set("fps", units.integer(now), color, f"1% low {units.integer(m.low_1)}")
         self.fps_value.setText(units.integer(now))
-        self.fps_value.setStyleSheet(f"color: {theme.fps_color(now)};")
-        self.game_badge.update_badge(stream.app or "?", theme.FPS)
-        self.kpi.set("fps", units.integer(now), theme.fps_color(now),
-                     f"1% low {units.integer(m.low_1)}")
+        if color != self._fps_color:
+            self._fps_color = color
+            self.fps_value.setStyleSheet(f"color: {color};")
+        self._cards["fps"].set_hint(stream.app or "Jogo em foco")
         self.lows.set("avg", units.integer(m.fps_avg), theme.fps_color(m.fps_avg))
         self.lows.set("low1", units.integer(m.low_1), theme.fps_color(m.low_1))
         self.lows.set("ft", units.ms(m.ft_avg, 2), theme.frametime_color(m.ft_avg))
-        self.bottleneck.update_badge(
-            f"gargalo: {m.bottleneck}",
-            theme.CPU if m.bottleneck == fr.BOTTLENECK_CPU else
-            (theme.GPU if m.bottleneck == fr.BOTTLENECK_GPU else theme.MUTE))
-        # O rotulo cabe em duas palavras; o porque (quantos por cento dos quadros,
-        # ou que a captura nao traz as colunas) fica no tooltip.
-        self.bottleneck.setToolTip(m.bottleneck_detail)
-        self.smooth_badge.update_badge(
-            f"fluidez {m.smoothness:.0f}" if m.smoothness is not None else "fluidez indisponível",
-            theme.score_color(m.smoothness))
-        self.smooth_badge.setToolTip(
-            f"variação típica entre quadros vizinhos: {m.ft_jitter:.2f} ms"
-            if m.ft_jitter is not None else "")
-        self.sync_badge.update_badge(
-            "VSync ligado" if stream.vsync else "VSync desligado",
-            theme.WARN if stream.vsync else theme.OK)
 
+        self.bottleneck.update_badge(f"Gargalo: {m.bottleneck}",
+                                     _BOTTLENECK_COLORS.get(m.bottleneck, theme.MUTE))
+        self.bottleneck.setToolTip(m.bottleneck_detail)
+        self.smooth_badge.setVisible(m.smoothness is not None)
+        if m.smoothness is not None:
+            self.smooth_badge.update_badge(f"Fluidez {m.smoothness:.0f}", theme.score_color(m.smoothness))
+        self.smooth_badge.setToolTip(
+            f"Variação típica entre quadros vizinhos: {m.ft_jitter:.2f} ms"
+            if m.ft_jitter is not None else "")
+        sync_known = stream.sync_interval is not None and stream.sync_interval >= 0
+        self.sync_badge.setVisible(sync_known)
+        if sync_known:
+            self.sync_badge.update_badge(
+                "VSync ligado" if stream.vsync else "VSync desligado",
+                theme.WARN if stream.vsync else theme.OK)

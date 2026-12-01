@@ -2,44 +2,40 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPalette, QPolygonF
+from PySide6.QtGui import QColor, QImage, QPainter, QPalette, QPen, QPolygonF
 
 from .. import log, paths, theme
 
 _log = log.get("style")
 
 
-def _seta(direcao: str, cor: str) -> str:
-    """Caminho de uma divisa pequena em PNG, pronto para o url() do QSS.
-
-    O QSS so' aceita imagem de arquivo, e o triangulo feito de bordas sai como
-    uma barrinha chapada no Qt. Desenhar aqui e gravar ao lado dos dados evita
-    mexer no empacotamento; o nome leva a cor, entao trocar o tema nunca reusa
-    uma seta velha. Sem onde gravar, volta vazio e o seletor fica sem a seta,
-    que e' como ele era antes.
-    """
+def _indicador(forma: str, cor: str) -> str:
+    """Grava o símbolo do controle em PNG para uso no QSS."""
     try:
         pasta = paths.data_dir() / "ui"
         pasta.mkdir(parents=True, exist_ok=True)
-        arquivo = pasta / f"seta-{direcao}-{cor.lstrip('#').lower()}.png"
+        arquivo = pasta / f"indicador-{forma}-{cor.lstrip('#').lower()}.png"
         if not arquivo.exists():
             img = QImage(20, 20, QImage.Format.Format_ARGB32_Premultiplied)
             img.fill(Qt.GlobalColor.transparent)
             p = QPainter(img)
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(cor))
-            if direcao == "cima":
-                pontos = (QPointF(3, 14), QPointF(17, 14), QPointF(10, 6))
+            if forma == "check":
+                pen = QPen(QColor(cor), 2.7, Qt.PenStyle.SolidLine,
+                           Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+                p.setPen(pen)
+                p.drawPolyline(QPolygonF([QPointF(4, 10), QPointF(8, 14), QPointF(16, 6)]))
             else:
-                pontos = (QPointF(3, 6), QPointF(17, 6), QPointF(10, 14))
-            p.drawPolygon(QPolygonF(list(pontos)))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(cor))
+                base, ponta = (14, 6) if forma == "cima" else (6, 14)
+                p.drawPolygon(QPolygonF([QPointF(3, base), QPointF(17, base), QPointF(10, ponta)]))
             p.end()
             if not img.save(str(arquivo), "PNG"):
                 return ""
         return arquivo.as_posix()
     except OSError as e:
-        _log.info("sem seta nos seletores: %s", e)
+        _log.debug("sem símbolo nos controles: %s", e)
         return ""
 
 
@@ -82,11 +78,14 @@ def build_palette(accent_key: str) -> QPalette:
 
 def build_qss(accent_key: str) -> str:
     a = theme.accent_color(accent_key)
-    r = theme.RADIUS
-    rs = theme.RADIUS_SM
-    baixo = _seta("baixo", theme.MUTE)
-    baixo_off = _seta("baixo", theme.LINE_HI)
-    cima = _seta("cima", theme.MUTE)
+    r = theme.scaled(theme.RADIUS)
+    rs = theme.scaled(theme.RADIUS_SM)
+    rx = theme.scaled(theme.RADIUS_XS)
+    text_size = theme.scaled(12)
+    baixo = _indicador("baixo", theme.MUTE)
+    baixo_off = _indicador("baixo", theme.FAINT)
+    cima = _indicador("cima", theme.MUTE)
+    check = _indicador("check", theme.BG)
     return f"""
 * {{
     font-family: "{theme.FONT_UI}";
@@ -103,11 +102,16 @@ QWidget#RootMax {{
     border: none;
     border-radius: 0px;
 }}
-QWidget#TitleBar {{ background: transparent; }}
-QWidget#Sidebar {{
-    background: {theme.SURFACE};
-    border-right: 1px solid {theme.LINE};
+QWidget#TitleBar {{
+    background: {theme.BG}; border-bottom: 1px solid {theme.LINE};
+    border-top-right-radius: {r}px;
 }}
+QWidget#Sidebar {{
+    background: {theme.SIDEBAR};
+    border-right: 1px solid {theme.LINE};
+    border-top-left-radius: {r}px; border-bottom-left-radius: {r}px;
+}}
+QWidget#RootMax QWidget#TitleBar, QWidget#RootMax QWidget#Sidebar {{ border-radius: 0; }}
 QWidget#Content, QWidget#ViewRoot {{ background: transparent; }}
 
 QFrame#Card {{
@@ -116,25 +120,29 @@ QFrame#Card {{
     border-radius: {r}px;
 }}
 QFrame#Tile {{
-    background: {theme.SURFACE};
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                               stop:0 {theme.SURFACE_2}, stop:1 {theme.SURFACE});
     border: 1px solid {theme.LINE};
     border-radius: {rs}px;
 }}
 QFrame#Divider {{ background: {theme.LINE}; border: none; }}
 
 QFrame#NavButton {{
-    background: transparent; border-radius: {rs}px; border-left: 2px solid transparent;
+    background: transparent; border-radius: {rs}px; border: 1px solid transparent;
+    border-left-width: 3px;
 }}
 QFrame#NavButton:hover {{ background: {theme.SURFACE_2}; }}
 QFrame#NavButton[active="true"] {{
-    background: {theme.SURFACE_3};
-    border-left: 2px solid {a};
+    background: {theme.mix(theme.SURFACE_2, a, 0.12)};
+    border: 1px solid {theme.mix(theme.LINE, a, 0.22)};
+    border-left: 3px solid {a};
 }}
+QFrame#NavButton:focus {{ border-color: {a}; }}
 
 QLabel {{ background: transparent; }}
 
 QScrollArea {{ background: transparent; border: none; }}
-QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
+QScrollBar:vertical {{ background: transparent; width: 9px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: {theme.LINE_HI}; border-radius: 5px; min-height: 30px; }}
 QScrollBar::handle:vertical:hover {{ background: {a}; }}
 QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
@@ -150,14 +158,14 @@ QTableWidget {{
     selection-background-color: {theme.rgba(a, 0.22)};
     selection-color: {theme.TXT};
 }}
-QTableWidget::item {{ padding: 4px 8px; border: none; }}
+QTableWidget::item {{ padding: {theme.scaled(4)}px {theme.scaled(8)}px; border: none; }}
 QHeaderView::section {{
     background: {theme.SURFACE};
     color: {theme.FAINT};
     border: none;
     border-bottom: 1px solid {theme.LINE};
-    padding: 6px 8px;
-    font-size: 11px;
+    padding: {theme.scaled(6)}px {theme.scaled(8)}px;
+    font-size: {theme.scaled(11)}px;
     font-weight: 700;
 }}
 QTableCornerButton::section {{ background: {theme.SURFACE}; border: none; }}
@@ -169,13 +177,17 @@ QPushButton {{
     color: {theme.TXT};
     border: 1px solid {theme.LINE_HI};
     border-radius: {rs}px;
-    padding: 7px 16px;
-    font-size: 12px;
+    padding: {theme.scaled(7)}px {theme.scaled(16)}px;
+    font-size: {text_size}px;
 }}
-QPushButton:hover {{ background: {theme.LINE_HI}; }}
+QPushButton:hover {{ background: {theme.LINE_HI}; border-color: {theme.FAINT}; }}
+QPushButton:pressed {{ background: {theme.SURFACE}; }}
+QPushButton:focus {{ border-color: {a}; }}
 QPushButton:disabled {{ color: {theme.FAINT}; background: {theme.SURFACE}; }}
-QPushButton#Accent {{ background: {a}; color: {theme.BG}; font-weight: 700; border: none; }}
+QPushButton#Accent {{ background: {a}; color: {theme.BG}; font-weight: 700; border: 1px solid {a}; }}
 QPushButton#Accent:hover {{ background: {theme.mix(a, "#FFFFFF", 0.15)}; }}
+QPushButton#Accent:focus {{ border-color: {theme.TXT}; }}
+QPushButton#Accent:disabled {{ background: {theme.SURFACE_2}; color: {theme.FAINT}; border-color: {theme.LINE}; }}
 QPushButton#Danger {{
     background: {theme.rgba(theme.BAD, 0.16)}; color: {theme.BAD};
     border: 1px solid {theme.rgba(theme.BAD, 0.4)};
@@ -186,15 +198,22 @@ QPushButton#Danger {{
    O texto apagado quando desmarcado da' a leitura de relance, e o preenchimento
    confirma de perto. */
 QCheckBox, QRadioButton {{
-    color: {theme.MUTE}; font-size: 12px; spacing: 8px; background: transparent;
+    color: {theme.MUTE}; font-size: {text_size}px; spacing: {theme.scaled(8)}px; background: transparent;
 }}
 QCheckBox:checked, QRadioButton:checked {{ color: {theme.TXT}; }}
-QCheckBox::indicator, QRadioButton::indicator {{ width: 16px; height: 16px; }}
+QCheckBox::indicator, QRadioButton::indicator {{
+    width: {theme.scaled(16)}px; height: {theme.scaled(16)}px;
+}}
 QCheckBox::indicator {{
     border: 2px solid {theme.LINE_HI}; border-radius: 4px; background: transparent;
 }}
-QCheckBox::indicator:checked {{ background: {a}; border-color: {a}; }}
+QCheckBox::indicator:checked {{ background: {a}; border-color: {a}; {_imagem(check)} }}
+QCheckBox::indicator:disabled {{ border-color: {theme.LINE}; background: {theme.SURFACE}; }}
+QCheckBox::indicator:checked:disabled {{
+    border-color: {theme.LINE_HI}; background: {theme.LINE_HI}; {_imagem(check)}
+}}
 QCheckBox::indicator:hover {{ border-color: {a}; }}
+QCheckBox:focus, QRadioButton:focus {{ color: {a}; }}
 QRadioButton::indicator {{
     border: 1px solid {theme.LINE_HI}; border-radius: 8px; background: {theme.SURFACE};
 }}
@@ -203,12 +222,14 @@ QRadioButton::indicator:checked {{ background: {a}; border: 4px solid {theme.SUR
 QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox {{
     background: {theme.SURFACE};
     border: 1px solid {theme.LINE_HI};
-    border-radius: {theme.RADIUS_XS}px;
-    padding: 6px 9px;
+    border-radius: {rx}px;
+    padding: {theme.scaled(6)}px {theme.scaled(9)}px;
     color: {theme.TXT};
-    min-height: 16px;
+    font-size: {text_size}px;
+    min-height: {theme.scaled(16)}px;
 }}
-QComboBox:hover, QLineEdit:hover, QSpinBox:hover {{ border-color: {a}; }}
+QComboBox:hover, QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover {{ border-color: {theme.FAINT}; }}
+QComboBox:focus, QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {{ border-color: {a}; }}
 /* Desligado tem de parecer desligado: com a mesma cara do ativo, a TV apagada
    mostrava resolucao e taxa prontas para aplicar, e nada respondia ao clique. */
 QComboBox:disabled, QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
@@ -227,13 +248,13 @@ QSpinBox::up-arrow {{ {_imagem(cima)} width: 9px; height: 9px; }}
 QSpinBox::down-arrow {{ {_imagem(baixo)} width: 9px; height: 9px; }}
 QPlainTextEdit {{
     background: {theme.BG_SUNKEN}; color: {theme.TXT};
-    border: 1px solid {theme.LINE}; border-radius: {theme.RADIUS_XS}px;
+    border: 1px solid {theme.LINE}; border-radius: {rx}px;
     selection-background-color: {theme.rgba(a, 0.35)};
 }}
 QComboBox QAbstractItemView {{
     background: {theme.SURFACE_2};
     border: 1px solid {theme.LINE_HI};
-    border-radius: {theme.RADIUS_XS}px;
+    border-radius: {rx}px;
     selection-background-color: {a};
     selection-color: {theme.BG};
     padding: 4px;
@@ -248,7 +269,8 @@ QSlider::handle:horizontal {{
 QTabWidget::pane {{ border: none; background: transparent; }}
 QTabBar::tab {{
     background: transparent; color: {theme.MUTE};
-    padding: 9px 18px; border-bottom: 2px solid transparent; font-size: 12px;
+    padding: {theme.scaled(9)}px {theme.scaled(18)}px;
+    border-bottom: 2px solid transparent; font-size: {text_size}px;
 }}
 QTabBar::tab:selected {{ color: {theme.TXT}; border-bottom: 2px solid {a}; }}
 QTabBar::tab:hover {{ color: {theme.TXT}; }}
@@ -257,13 +279,13 @@ QMenu {{
     background: {theme.SURFACE_2}; border: 1px solid {theme.LINE_HI};
     border-radius: {rs}px; padding: 5px;
 }}
-QMenu::item {{ padding: 7px 24px; border-radius: {theme.RADIUS_XS}px; color: {theme.TXT}; }}
+QMenu::item {{ padding: 7px 24px; border-radius: {rx}px; color: {theme.TXT}; }}
 QMenu::item:selected {{ background: {theme.rgba(a, 0.22)}; }}
 QMenu::separator {{ height: 1px; background: {theme.LINE}; margin: 5px 8px; }}
 
 QToolTip {{
     background: {theme.SURFACE_3}; color: {theme.TXT};
-    border: 1px solid {theme.LINE_HI}; border-radius: {theme.RADIUS_XS}px; padding: 5px 9px;
+    border: 1px solid {theme.LINE_HI}; border-radius: {rx}px; padding: 5px 9px;
 }}
 
 QProgressBar {{

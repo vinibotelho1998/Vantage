@@ -23,6 +23,7 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QPolygonF,
 )
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
@@ -701,6 +702,157 @@ class Sparkline(QWidget):
         p.setPen(QPen(self._color, self._line_width, Qt.PenStyle.SolidLine,
                       Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         p.drawPath(path)
+
+
+class FrametimeGraph(QWidget):
+    """Grafico de frametime no estilo do RivaTuner: caixa escura, grade e linha crua.
+
+    Cada quadro e' um ponto, sem curva suavizada, sem preenchimento e sem brilho. Como
+    cabem mais quadros do que colunas de pixel, cada coluna mostra o PIOR quadro dela:
+    e' o pico de engasgo que o grafico existe para mostrar, e a media o esconderia.
+
+    Quadro bem mais lento que o normal do trecho (a mediana) e' um drop: ganha uma barra
+    vertical ate' a base, na cor de alerta, e o rotulo passa a dizer o pico em ms.
+    """
+
+    DROP_RAZAO, DROP_MIN_MS = 1.5, 3.0
+    GRAVE_RAZAO, GRAVE_MIN_MS = 2.5, 8.0
+    """Drop = pelo menos 1,5x a mediana E 3 ms acima dela; grave = 2,5x e 8 ms. As duas
+    condicoes juntas: so' a razao marcaria 2 ms virando 3 ms, que ninguem sente, e so' a
+    diferenca marcaria o jogo de 60 fps como se vivesse em drop."""
+
+    PISO_MS = 6.0
+    """Teto minimo da escala: com quadros de 2 ms uma variacao de 0,3 ms nao pode virar
+    um zigue-zague do tamanho do grafico."""
+
+    def __init__(self, color: str, height: int = 46, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._color = QColor(color)
+        self._ms: list[float] = []
+        self.setFixedHeight(theme.scaled(height))
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def set_values(self, ms: list[float]) -> None:
+        """Frametimes em milissegundos, do mais antigo ao mais novo."""
+        self._ms = [v for v in ms if v == v and v > 0.0]
+        self.update()
+
+    @classmethod
+    def gravidade(cls, ms: float, normal: float) -> int:
+        """0 normal, 1 drop, 2 drop grave, em relacao ao frametime normal do trecho."""
+        if ms >= normal * cls.GRAVE_RAZAO and ms - normal >= cls.GRAVE_MIN_MS:
+            return 2
+        if ms >= normal * cls.DROP_RAZAO and ms - normal >= cls.DROP_MIN_MS:
+            return 1
+        return 0
+
+    @staticmethod
+    def _topo(piores: list[float], normal: float) -> float:
+        """Teto do eixo: o frametime normal fica no MEIO da caixa, e o pico sempre cabe."""
+        return max(max(piores) * 1.1, normal * 2.0, FrametimeGraph.PISO_MS)
+
+    def veredito(self) -> tuple[str, int]:
+        """("liso" | "irregular" | "engasgando", 0 | 1 | 2) para a janela inteira.
+
+        Um unico drop grave ja' e' engasgo: quem jogou sentiu, e o grafico precisa
+        dizer isso enquanto o pico ainda esta' na tela. Drop leve solto e' irregular.
+        """
+        if len(self._ms) < 30:
+            return "", 0
+        normal = sorted(self._ms)[len(self._ms) // 2]
+        niveis = [self.gravidade(v, normal) for v in self._ms]
+        graves, drops = niveis.count(2), sum(1 for n in niveis if n)
+        if graves or 100.0 * drops / len(niveis) >= 2.0:
+            return "engasgando", 2
+        if drops:
+            return "irregular", 1
+        return "liso", 0
+
+    def escala(self) -> float:
+        """Teto do eixo, em ms, para os valores de agora."""
+        if not self._ms:
+            return self.PISO_MS
+        return self._topo(self._ms, sorted(self._ms)[len(self._ms) // 2])
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        w, h = self.width(), self.height()
+        p.fillRect(0, 0, w, h, QColor(0, 0, 0, 120))
+        p.setPen(QPen(QColor(255, 255, 255, 70), 1))
+        p.drawRect(0, 0, w - 1, h - 1)
+        if len(self._ms) < 2 or w < 12 or h < 12:
+            return
+        colunas = max(8, w - 2)
+        piores = [b[1] for b in envelope(self._ms, colunas)]
+        normal = sorted(self._ms)[len(self._ms) // 2]
+        topo = self._topo(piores, normal)
+        miolo_y0, miolo_h = 2.0, float(h - 4)
+
+        def y_de(ms: float) -> float:
+            return miolo_y0 + miolo_h - (min(ms, topo) / topo) * miolo_h
+
+        passo = nice_step(topo, 3)
+        p.setPen(QPen(QColor(255, 255, 255, 26), 1))
+        marca = passo
+        while marca < topo:
+            y = round(y_de(marca))
+            p.drawLine(1, y, w - 2, y)
+            marca += passo
+
+        # Referencia: o frametime normal do trecho. Liso e' a linha colada nela.
+        p.setPen(QPen(QColor(255, 255, 255, 80), 1, Qt.PenStyle.DashLine))
+        y_normal = round(y_de(normal))
+        p.drawLine(1, y_normal, w - 2, y_normal)
+
+        n = len(piores)
+        dx = (w - 3) / max(1, n - 1)
+        xs = [1 + i * dx for i in range(n)]
+        pontos = QPolygonF([QPointF(x, y_de(v)) for x, v in zip(xs, piores, strict=True)])
+        p.setPen(QPen(self._color, max(1, theme.scaled(1)), Qt.PenStyle.SolidLine,
+                      Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.MiterJoin))
+        p.drawPolyline(pontos)
+
+        # Drops por cima da linha: barra da base ate' o pico, e o trecho em cor de alerta.
+        base = miolo_y0 + miolo_h
+        larga = max(4, theme.scaled(4))
+        pior = 0
+        for x, v in zip(xs, piores, strict=True):
+            g = self.gravidade(v, normal)
+            if not g:
+                continue
+            pior = max(pior, g)
+            cor = QColor(theme.BAD if g == 2 else theme.WARN)
+            faixa, barra = QColor(cor), QColor(cor)
+            faixa.setAlpha(90)
+            barra.setAlpha(235)
+            y = y_de(v)
+            # Faixa de ponta a ponta: o olho acha o drop mesmo no canto da visao.
+            p.fillRect(QRectF(x - larga, miolo_y0, larga * 2.0, miolo_h), faixa)
+            p.fillRect(QRectF(x - larga / 2.0, y, larga, base - y), barra)
+            p.setPen(QPen(cor, max(2, theme.scaled(2))))
+            p.drawLine(QPointF(x - larga * 1.5, y), QPointF(x + larga * 1.5, y))
+
+        fonte = QFont(self.font())
+        fonte.setPixelSize(max(8, int(h * 0.19)))
+        fonte.setBold(True)
+        p.setFont(fonte)
+        area = QRectF(5, 2, w - 10, fonte.pixelSize() + 4)
+        medida = QFontMetrics(fonte)
+        rotulo = f"pico {max(piores):.1f} ms" if pior else f"{normal:.1f} ms"
+        texto, nivel = self.veredito()
+
+        def escrever(conteudo: str, cor: str, alinhamento) -> None:
+            # Fundo escuro atras: a barra de um drop passa por cima do texto sem cobri-lo.
+            largura = medida.horizontalAdvance(conteudo) + 6
+            x = area.left() if alinhamento == Qt.AlignmentFlag.AlignLeft else area.right() - largura
+            p.fillRect(QRectF(x - 1, area.top() - 1, largura + 2, area.height()), QColor(0, 0, 0, 170))
+            p.setPen(QColor(cor))
+            p.drawText(QRectF(x + 2, area.top(), largura, area.height()),
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, conteudo)
+
+        escrever(rotulo, (theme.MUTE, theme.WARN, theme.BAD)[pior], Qt.AlignmentFlag.AlignLeft)
+        if texto:
+            escrever(texto, (theme.OK, theme.WARN, theme.BAD)[nivel], Qt.AlignmentFlag.AlignRight)
 
 
 class Gauge(QWidget):

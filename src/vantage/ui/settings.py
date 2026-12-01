@@ -51,7 +51,7 @@ _CAMPOS_DA_JANELA = (
     "accent", "ui_scale", "dash_cards",
     "history_window", "smooth_lines", "fill_area", "show_grid", "chart_glow",
     "fps_window", "fps_now_window", "fps_pin", "fps_only_fullscreen",
-    "overlay_enabled", "overlay_auto_game", "overlay_corner", "overlay_opacity",
+    "overlay_enabled", "overlay_corner", "overlay_opacity",
     "overlay_scale", "overlay_refresh_hz", "overlay_graph_seconds", "overlay_columns",
     "overlay_metrics", "mem_volt_rail",
     "alerts_enabled", "alert_cpu_temp", "alert_gpu_temp", "alert_ram_pct",
@@ -432,13 +432,9 @@ class SettingsDialog(QDialog):
 
     def _tab_overlay(self) -> QWidget:
         area, lay = _page()
-        self.c_overlay = QCheckBox("Ativar overlay dentro do jogo" if os.name == "nt" else "Mostrar painel flutuante")
+        self.c_overlay = QCheckBox("Mostrar overlay durante o jogo")
         self.c_overlay.setChecked(self._cfg.overlay_enabled)
         lay.addWidget(self.c_overlay)
-        self.c_overlay_auto = QCheckBox("Mostrar apenas quando houver jogo em foco")
-        self.c_overlay_auto.setChecked(self._cfg.overlay_auto_game)
-        self.c_overlay_auto.setVisible(os.name == "nt")
-        lay.addWidget(self.c_overlay_auto)
 
         form = QFormLayout()
         self.w_corner = _combo(_CORNERS, self._cfg.overlay_corner)
@@ -446,7 +442,7 @@ class SettingsDialog(QDialog):
         sc_row, self.w_oscale = _slider(70, 250, int(self._cfg.overlay_scale * 100), "%")
         hz_row, self.w_ohz = _slider(10, 100, int(self._cfg.overlay_refresh_hz * 10), "",
                                      _por_segundo)
-        gr_row, self.w_ograph = _slider(10, 300, int(self._cfg.overlay_graph_seconds), " s")
+        gr_row, self.w_ograph = _slider(5, 300, int(self._cfg.overlay_graph_seconds), " s")
         # Duas opcoes, e nao tres: "automatico" prometia uma escolha que o arranjo
         # de coluna unica nao faz mais. Settings antigo com 1 cai na primeira
         # entrada, que e' exatamente o mesmo desenho que ele ja' tinha.
@@ -549,8 +545,6 @@ class SettingsDialog(QDialog):
 
     def _ligar_previa(self) -> None:
         """Qualquer mexida nas opcoes redesenha a previa na hora."""
-        for w in (self.c_overlay, self.c_overlay_auto):
-            w.toggled.connect(self._atualizar_previa)
         for w in (self.w_corner, self.w_ocols):
             w.currentIndexChanged.connect(self._atualizar_previa)
         for w in (self.w_opacity, self.w_oscale, self.w_ohz, self.w_ograph):
@@ -579,7 +573,7 @@ class SettingsDialog(QDialog):
             if self._previa is not None:
                 self._previa.setParent(None)
                 self._previa.deleteLater()
-            previa = GameOverlay(_CtlPrevia(cfg))
+            previa = GameOverlay(_CtlPrevia(cfg), previa=True)
             previa.setWindowFlags(Qt.WindowType.Widget)
             previa.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
             self._previa_caixa.insertWidget(0, previa)
@@ -596,7 +590,6 @@ class SettingsDialog(QDialog):
         """O que os controles da aba dizem agora, sem tocar na configuracao real."""
         return {
             "overlay_enabled": self.c_overlay.isChecked(),
-            "overlay_auto_game": self.c_overlay_auto.isChecked(),
             "overlay_corner": self.w_corner.currentData(),
             "overlay_opacity": self.w_opacity.value() / 100.0,
             "overlay_scale": self.w_oscale.value() / 100.0,
@@ -692,7 +685,6 @@ class SettingsDialog(QDialog):
         self.c_fs.setChecked(c.fps_only_fullscreen)
 
         self.c_overlay.setChecked(c.overlay_enabled)
-        self.c_overlay_auto.setChecked(c.overlay_auto_game)
         escolher(self.w_corner, c.overlay_corner)
         self.w_opacity.setValue(int(round(c.overlay_opacity * 100)))
         self.w_oscale.setValue(int(round(c.overlay_scale * 100)))
@@ -736,7 +728,6 @@ class SettingsDialog(QDialog):
         c.fps_only_fullscreen = self.c_fs.isChecked()
 
         c.overlay_enabled = self.c_overlay.isChecked()
-        c.overlay_auto_game = self.c_overlay_auto.isChecked()
         c.overlay_corner = self.w_corner.currentData()
         c.overlay_opacity = self.w_opacity.value() / 100
         c.overlay_scale = self.w_oscale.value() / 100
